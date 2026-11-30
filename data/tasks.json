@@ -1,0 +1,13 @@
+[
+    {
+        "id": "1",
+        "title": "Лабораторная работа",
+        "subject": "Python",
+        "description": "Реализовать приложение",
+        "deadline": "2026-12-05T18:00:00",
+        "estimated_duration": 120,
+        "difficulty": 3,
+        "priority": "high",
+        "is_completed": false
+    }
+]

@@ -1,0 +1,8 @@
+
+pydantic
+python-dotenv
+langgraph
+langchain-ollama
+streamlit
+pytest
+ruff
