@@ -1,0 +1,164 @@
+[
+    {
+        "id": "de99c06a-b865-42e6-8f28-0ec8530c6b52",
+        "title": "Математический анализ",
+        "day_of_week": 0,
+        "start_time": "13:00",
+        "end_time": "14:30",
+        "location": "Б-632",
+        "leader": "Битюков Юрий Иванович"
+    },
+    {
+        "id": "dd79f147-f7c8-47ca-8ee2-eaa5cc2eb464",
+        "title": "Линейная алгебра",
+        "day_of_week": 0,
+        "start_time": "14:45",
+        "end_time": "16:15",
+        "location": "А-706",
+        "leader": "Бортаковский Александр Сергеевич"
+    },
+    {
+        "id": "9aefd0e1-a303-4abc-b90d-fda27a0db3ab",
+        "title": "Фундаментальная информатика",
+        "day_of_week": 1,
+        "start_time": "16:30",
+        "end_time": "18:00",
+        "location": "it-15",
+        "leader": "Крылов Сергей Сергеевич"
+    },
+    {
+        "id": "867517fd-3184-43ba-8f38-77511edf281f",
+        "title": "Фундаментальная информатика",
+        "day_of_week": 1,
+        "start_time": "18:15",
+        "end_time": "19:45",
+        "location": "it-15",
+        "leader": "Крылов Сергей Сергеевич"
+    },
+    {
+        "id": "a0c43b89-de1a-4611-8be8-07fc587a0b58",
+        "title": "Физическая культура",
+        "day_of_week": 2,
+        "start_time": "10:45",
+        "end_time": "12:15",
+        "location": "--каф. 919",
+        "leader": "Самурайка"
+    },
+    {
+        "id": "e3482305-bdd3-4cca-b781-dd0ff11d6661",
+        "title": "Программирование на Python",
+        "day_of_week": 2,
+        "start_time": "13:00",
+        "end_time": "14:30",
+        "location": "А301",
+        "leader": "Самир Ахмед"
+    },
+    {
+        "id": "9fb16bc4-4046-4f48-a0b7-7d302ea3bbcd",
+        "title": "Фундаментальная информатика",
+        "day_of_week": 2,
+        "start_time": "14:45",
+        "end_time": "16:15",
+        "location": "В-221",
+        "leader": "Крылов Сергей Сергеевич"
+    },
+    {
+        "id": "6d8360d6-8217-4b6d-8398-c5b18017c1fd",
+        "title": "Дискретная математика",
+        "day_of_week": 2,
+        "start_time": "16:30",
+        "end_time": "18:00",
+        "location": "В-228",
+        "leader": "Романенков Александр Михайлович"
+    },
+    {
+        "id": "4746e5f2-089f-4768-8f33-43b7d2b776ea",
+        "title": "Математический анализ",
+        "day_of_week": 3,
+        "start_time": "09:00",
+        "end_time": "10:30",
+        "location": "Б-460",
+        "leader": "Битюков Юрий Иванович"
+    },
+    {
+        "id": "235a3aa7-43a3-4c8f-a871-ae5e63dac4cf",
+        "title": "Математический анализ",
+        "day_of_week": 3,
+        "start_time": "10:45",
+        "end_time": "12:15",
+        "location": "Б-460",
+        "leader": "Битюков Юрий Иванович"
+    },
+    {
+        "id": "0a32f85b-9f33-43e2-9d07-0e2694394872",
+        "title": "Линейная алгебра",
+        "day_of_week": 3,
+        "start_time": "13:00",
+        "end_time": "14:30",
+        "location": "Б-649",
+        "leader": "Пегачкова Елена Александровна"
+    },
+    {
+        "id": "d379067e-cdb5-4db1-b583-725c6eb1a5c3",
+        "title": "Физическая культура",
+        "day_of_week": 3,
+        "start_time": "14:45",
+        "end_time": "16:15",
+        "location": "--каф. 919",
+        "leader": "Самурайка"
+    },
+    {
+        "id": "99fca545-c19a-4b8e-bb7d-69dcca9c08a8",
+        "title": "Основы Рос Государственности",
+        "day_of_week": 4,
+        "start_time": "09:00",
+        "end_time": "10:30",
+        "location": "В-501",
+        "leader": "Матыцин Александр Анатольевич"
+    },
+    {
+        "id": "b1e56c30-b382-4f41-b440-f3cd3a3692e7",
+        "title": "Основы Рос Государственности",
+        "day_of_week": 4,
+        "start_time": "10:45",
+        "end_time": "12:15",
+        "location": "В-501",
+        "leader": "Квон Даниил Андреевич"
+    },
+    {
+        "id": "7f4c5f4c-f691-400c-adec-893fa17f44c9",
+        "title": "Иностранный язык",
+        "day_of_week": 4,
+        "start_time": "13:00",
+        "end_time": "14:30",
+        "location": "В-526",
+        "leader": "Кто-то"
+    },
+    {
+        "id": "07df1ed8-3479-4996-9755-e82486747c9c",
+        "title": "Основы Рос Государственности",
+        "day_of_week": 4,
+        "start_time": "14:45",
+        "end_time": "16:15",
+        "location": "Б-303",
+        "leader": "Квон Даниил Андреевич"
+    },
+    {
+        "id": "de9d5b71-d353-4842-a3dd-f8c474eca658",
+        "title": "Программирования Python",
+        "day_of_week": 5,
+        "start_time": "13:00",
+        "end_time": "14:30",
+        "location": "it-5",
+        "leader": "Самир Ахмед"
+    },
+    {
+        "id": "6e345fdd-9483-416c-baf2-cb8d978af191",
+        "title": "Программирования Python",
+        "day_of_week": 5,
+        "start_time": "14:45",
+        "end_time": "16:15",
+        "location": "it-5",
+        "leader": "Самир Ахмед"
+    }
+]

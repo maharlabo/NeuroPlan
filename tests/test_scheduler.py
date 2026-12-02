@@ -166,3 +166,128 @@ def test_no_availability():
     )
 
     assert len(schedule.events) == 0
+
+
+def test_scheduler_does_not_use_gaps_between_university_classes():
+    from backend.models import RecurringClass, UserSettings
+
+    task = Task(
+        id="university-gap-test",
+        title="Контрольная",
+        subject="ИПР",
+        deadline="2026-12-02T23:59:00",
+        estimated_duration=60,
+        difficulty=3,
+        priority=Priority.MEDIUM,
+    )
+
+    classes = [
+        RecurringClass(
+            id="class-1",
+            title="Пара 1",
+            day_of_week=2,
+            start_time="10:45",
+            end_time="12:15",
+        ),
+        RecurringClass(
+            id="class-2",
+            title="Пара 2",
+            day_of_week=2,
+            start_time="13:00",
+            end_time="14:30",
+        ),
+        RecurringClass(
+            id="class-3",
+            title="Пара 3",
+            day_of_week=2,
+            start_time="14:45",
+            end_time="16:15",
+        ),
+        RecurringClass(
+            id="class-4",
+            title="Пара 4",
+            day_of_week=2,
+            start_time="16:30",
+            end_time="18:00",
+        ),
+    ]
+
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="12:15",
+        daily_end_time="17:59",
+        daily_commute_minutes=90,
+        daily_rest_minutes=0,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=classes,
+        settings=settings,
+        now=datetime(2026, 12, 2, 8, 0),
+    )
+
+    assert schedule.events == []
+
+
+def test_scheduler_starts_after_last_class_and_rest_period():
+    from backend.models import RecurringClass, UserSettings
+
+    task = Task(
+        id="after-class-test",
+        title="Контрольная",
+        subject="ИПР",
+        deadline="2026-12-02T23:59:00",
+        estimated_duration=60,
+        difficulty=3,
+        priority=Priority.MEDIUM,
+    )
+
+    classes = [
+        RecurringClass(
+            id="class-1",
+            title="Пара 1",
+            day_of_week=2,
+            start_time="10:45",
+            end_time="12:15",
+        ),
+        RecurringClass(
+            id="class-2",
+            title="Пара 2",
+            day_of_week=2,
+            start_time="13:00",
+            end_time="14:30",
+        ),
+        RecurringClass(
+            id="class-3",
+            title="Пара 3",
+            day_of_week=2,
+            start_time="14:45",
+            end_time="16:15",
+        ),
+        RecurringClass(
+            id="class-4",
+            title="Пара 4",
+            day_of_week=2,
+            start_time="16:30",
+            end_time="18:00",
+        ),
+    ]
+
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="12:00",
+        daily_end_time="23:59",
+        daily_commute_minutes=90,
+        daily_rest_minutes=120,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=classes,
+        settings=settings,
+        now=datetime(2026, 12, 2, 8, 0),
+    )
+
+    assert len(schedule.events) == 1
+    assert schedule.events[0].start == datetime(2026, 12, 2, 20, 0)

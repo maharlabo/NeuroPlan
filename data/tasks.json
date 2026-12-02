@@ -1,13 +1,13 @@
 [
     {
-        "id": "1",
-        "title": "Лабораторная работа",
+        "id": "d6ad6251-a85f-423f-ba1b-9bf32613e067",
+        "title": "Контрольная",
         "subject": "Python",
-        "description": "Реализовать приложение",
-        "deadline": "2026-12-05T18:00:00",
-        "estimated_duration": 120,
+        "description": "Составь план подготовки к контрольной по Python.",
+        "deadline": "2026-12-05T23:59:00",
         "difficulty": 3,
-        "priority": "high",
-        "is_completed": false
+        "daily_study_target_minutes": 240,
+        "priority": "medium",
+        "status": "not_started"
     }
 ]

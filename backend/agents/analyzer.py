@@ -11,52 +11,69 @@ load_dotenv()
 
 class AnalysisResult(BaseModel):
     difficulty: int = Field(ge=1, le=5)
-    estimated_duration: int = Field(gt=0, le=1440)
     priority: Priority
 
 
 def analyze_task(task: Task) -> Task:
-    ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    ollama_url = os.getenv(
+        "OLLAMA_BASE_URL",
+        "http://localhost:11434",
+    )
 
-    llm = ChatOllama(model="qwen2.5:3b", base_url=ollama_url, temperature=0)
+    llm = ChatOllama(
+        model="qwen2.5:3b",
+        base_url=ollama_url,
+        temperature=0,
+    )
 
     structured_llm = llm.with_structured_output(
-        AnalysisResult, method="json_schema"
+        AnalysisResult,
+        method="json_schema",
     )
+
+    if task.difficulty is None:
+        difficulty_instruction = (
+            "Оцени сложность самостоятельно. "
+            "Используй целое число от 1 до 5."
+        )
+    else:
+        difficulty_instruction = (
+            f"Пользователь указал сложность {task.difficulty}/5. "
+            "Обязательно сохрани это значение."
+        )
 
     result = structured_llm.invoke(
         f"""
-        You are an assistant that analyzes student assignments.
+        Ты — аналитический компонент NeuroPlan.
+        Оцени только сложность и приоритет учебного задания.
 
-        Analyze the assignment using its title, subject,
-        description and deadline.
+        Информация о задании:
+        Название: {task.title}
+        Предмет: {task.subject}
+        Описание: {task.description or "Не указано"}
+        Срок сдачи: {task.deadline.isoformat()}
 
-        Assignment:
-        Title: {task.title}
-        Subject: {task.subject}
-        Description: {task.description}
-        Deadline: {task.deadline}
+        Сложность:
+        Целое число от 1 до 5.
+        1 — очень простое задание.
+        5 — очень сложное задание.
+        {difficulty_instruction}
 
-        Estimate the following:
+        Приоритет:
+        low — низкий.
+        medium — средний.
+        high — высокий.
+        Учитывай близость срока сдачи и важность задания.
 
-        1. Difficulty:
-           Integer from 1 to 5.
-           1 means very easy, 5 means very difficult.
-
-        2. Estimated duration:
-           Expected working time in minutes.
-           Must be between 1 and 1440.
-
-        3. Priority:
-           low, medium or high.
-
-        Consider the assignment complexity and deadline.
-        Return realistic estimates.
+        Не оценивай и не предполагай общую длительность подготовки.
+        Не изменяй значения, которые сообщил пользователь.
+        Верни только сложность и приоритет.
         """
     )
 
-    task.difficulty = result.difficulty
-    task.estimated_duration = result.estimated_duration
+    if task.difficulty is None:
+        task.difficulty = result.difficulty
+
     task.priority = result.priority
 
     return task
