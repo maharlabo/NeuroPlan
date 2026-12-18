@@ -1,6 +1,8 @@
 from collections import defaultdict
 from datetime import datetime
 
+import pytest
+
 from backend.agents.scheduler import generate_schedule
 from backend.models import (
     RecurringClass,
@@ -205,3 +207,149 @@ def test_legacy_free_time_setting_is_ignored():
     assert "daily_free_time_minutes" not in saved_settings
     assert settings.daily_study_minutes == 360
 
+
+
+def test_scheduler_does_not_create_tiny_remainder_blocks():
+    task = Task(
+        id="no-tiny-blocks",
+        title="Контрольная",
+        subject="ИПР",
+        deadline=datetime(2026, 12, 3, 23, 59),
+        daily_study_target_minutes=240,
+    )
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="08:00",
+        daily_end_time="12:26",
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=[],
+        settings=settings,
+        now=datetime(2026, 12, 2, 7, 0),
+    )
+
+    assert len(schedule.events) == 1
+    duration = (
+        schedule.events[0].end - schedule.events[0].start
+    ).total_seconds() // 60
+    assert duration == 240
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected_minute"),
+    [(0, 0), (30, 1), (59, 1)],
+)
+def test_scheduler_rounds_current_time_up_without_early_start(
+    seconds,
+    expected_minute,
+):
+    task = Task(
+        id="ceil-now",
+        title="Подготовка",
+        subject="ИПР",
+        deadline=datetime(2026, 12, 3, 23, 59),
+        daily_study_target_minutes=60,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=[],
+        settings=make_settings(),
+        now=datetime(2026, 12, 2, 8, 0, seconds),
+    )
+
+    expected_start = datetime(2026, 12, 2, 8, expected_minute)
+    assert schedule.events[0].start == expected_start
+    assert schedule.events[0].start >= datetime(
+        2026, 12, 2, 8, 0, seconds
+    )
+
+
+def test_scheduler_skips_day_with_no_available_time():
+    task = Task(
+        id="no-time",
+        title="Подготовка",
+        subject="ИПР",
+        deadline=datetime(2026, 12, 3, 23, 59),
+        daily_study_target_minutes=60,
+    )
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="08:00",
+        daily_end_time="08:01",
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=[],
+        settings=settings,
+        now=datetime(2026, 12, 2, 8, 1),
+    )
+
+    assert schedule.events == []
+    assert schedule.unallocated_minutes == 60
+    assert schedule.is_feasible is False
+
+
+def test_scheduler_skips_subminute_time_before_day_end():
+    task = Task(
+        id="subminute-time",
+        title="Подготовка",
+        subject="ИПР",
+        deadline=datetime(2026, 12, 3, 23, 59),
+        daily_study_target_minutes=60,
+    )
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="08:00",
+        daily_end_time="08:01",
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=[],
+        settings=settings,
+        now=datetime(2026, 12, 2, 8, 0, 59),
+    )
+
+    assert schedule.events == []
+    assert schedule.unallocated_minutes == 60
+    assert schedule.is_feasible is False
+
+
+def test_scheduler_allocates_only_available_part_of_target():
+    task = Task(
+        id="partial-target",
+        title="Подготовка",
+        subject="ИПР",
+        deadline=datetime(2026, 12, 3, 23, 59),
+        daily_study_target_minutes=60,
+    )
+    settings = UserSettings(
+        daily_study_minutes=360,
+        daily_start_time="08:00",
+        daily_end_time="08:30",
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
+    )
+
+    schedule = generate_schedule(
+        tasks=[task],
+        recurring_classes=[],
+        settings=settings,
+        now=datetime(2026, 12, 2, 8, 0),
+    )
+
+    assert len(schedule.events) == 1
+    assert schedule.events[0].start == datetime(2026, 12, 2, 8, 0)
+    assert schedule.events[0].end == datetime(2026, 12, 2, 8, 30)
+    assert schedule.unallocated_minutes == 30
+    assert schedule.is_feasible is False

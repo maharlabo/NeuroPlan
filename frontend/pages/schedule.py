@@ -1,12 +1,28 @@
-
 from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 import streamlit as st
+from components.schedule_view import (
+    calendar_week_bounds,
+    render_week_view,
+    sync_google_calendar_period,
+)
 
+from backend.google_calendar import (
+    GoogleCalendarClient,
+    GoogleCalendarError,
+)
+from backend.google_calendar_preferences import (
+    hide_google_event,
+    load_hidden_google_event_ids,
+    partition_google_events,
+    restore_google_event,
+    visible_google_events,
+)
 from backend.models import RecurringClass, UserSettings
 from backend.service import (
     add_recurring_class,
+    delete_event,
     delete_recurring_class,
     get_recurring_classes,
     get_schedule,
@@ -14,8 +30,6 @@ from backend.service import (
     update_recurring_class,
     update_settings,
 )
-from components.schedule_view import render_week_view
-
 
 DAYS_OF_WEEK = [
     "Понедельник",
@@ -110,6 +124,7 @@ def _render_personal_time_settings():
         except Exception as error:
             st.error(f"Не удалось сохранить личное время: {error}")
 
+
 def _render_statistics(events):
     total_blocks = len(events)
 
@@ -194,9 +209,7 @@ def _render_add_recurring_class():
             if submitted:
                 try:
                     if not title.strip():
-                        raise ValueError(
-                            "Укажи название предмета."
-                        )
+                        raise ValueError("Укажи название предмета.")
 
                     class_item = RecurringClass(
                         id=str(uuid4()),
@@ -210,15 +223,11 @@ def _render_add_recurring_class():
 
                     add_recurring_class(class_item)
 
-                    st.success(
-                        "Занятие добавлено в постоянное расписание."
-                    )
+                    st.success("Занятие добавлено в постоянное расписание.")
                     st.rerun()
 
                 except Exception as error:
-                    st.error(
-                        f"Не удалось добавить занятие: {error}"
-                    )
+                    st.error(f"Не удалось добавить занятие: {error}")
 
 
 def _render_manage_recurring_classes(classes):
@@ -234,18 +243,14 @@ def _render_manage_recurring_classes(classes):
             ),
         ):
             with st.container(border=True):
-                st.markdown(
-                    f"**{class_item.title}**"
-                )
+                st.markdown(f"**{class_item.title}**")
 
                 st.caption(
                     f"{DAYS_OF_WEEK[class_item.day_of_week]}, "
                     f"{class_item.start_time}–{class_item.end_time}"
                 )
 
-                with st.form(
-                    f"edit_class_form_{class_item.id}"
-                ):
+                with st.form(f"edit_class_form_{class_item.id}"):
                     title = st.text_input(
                         "Название предмета",
                         value=class_item.title,
@@ -322,9 +327,7 @@ def _render_manage_recurring_classes(classes):
                             st.rerun()
 
                         except Exception as error:
-                            st.error(
-                                f"Не удалось изменить занятие: {error}"
-                            )
+                            st.error(f"Не удалось изменить занятие: {error}")
 
                 if st.button(
                     "Удалить занятие",
@@ -337,9 +340,7 @@ def _render_manage_recurring_classes(classes):
                         st.rerun()
 
                     except Exception as error:
-                        st.error(
-                            f"Не удалось удалить занятие: {error}"
-                        )
+                        st.error(f"Не удалось удалить занятие: {error}")
 
 
 def _render_calendar(events, recurring_classes):
@@ -355,14 +356,9 @@ def _render_calendar(events, recurring_classes):
     if "schedule_week_offset" not in st.session_state:
         st.session_state.schedule_week_offset = 0
 
-    today = date.today()
-    current_monday = today - timedelta(days=today.weekday())
-
-    week_start = (
-        current_monday
-        + timedelta(weeks=st.session_state.schedule_week_offset)
+    week_start, week_end = calendar_week_bounds(
+        st.session_state.schedule_week_offset
     )
-    week_end = week_start + timedelta(days=6)
 
     navigation = st.columns([1, 2, 1])
 
@@ -399,11 +395,76 @@ def _render_calendar(events, recurring_classes):
             st.session_state.schedule_week_offset = 0
             st.rerun()
 
-    render_week_view(
+    google_events = visible_google_events(
+        st.session_state.get("google_calendar_events", []),
+        load_hidden_google_event_ids(),
+    )
+    result = render_week_view(
         events=events,
         week_start=week_start,
         recurring_classes=recurring_classes,
+        google_events=google_events,
     )
+
+    if isinstance(result, dict) and result.get("action") == "hide":
+        event_id = str(result.get("event_id", ""))
+        action_nonce = result.get("nonce")
+        last_nonce = st.session_state.get("last_google_calendar_hide_nonce")
+        if (
+            result.get("event_kind") == "google"
+            and event_id
+            and action_nonce != last_nonce
+        ):
+            st.session_state.last_google_calendar_hide_nonce = action_nonce
+            if event_id not in load_hidden_google_event_ids():
+                hide_google_event(event_id)
+                st.session_state.google_calendar_hidden_notice = (
+                    "Событие скрыто из расписания NeuroPlan. "
+                    "В Google Calendar оно не изменено."
+                )
+            st.rerun()
+
+    if isinstance(result, dict) and result.get("action") == "delete":
+        event_id = str(result.get("event_id", ""))
+        event_kind = result.get("event_kind", "event")
+        if event_kind == "google":
+            st.info("События Google Calendar доступны только для просмотра.")
+            return
+        action_nonce = result.get("nonce")
+
+        # Streamlit custom components keep their last value during reruns.
+        # Process each click only once, otherwise the same delete action is
+        # replayed after st.rerun() and looks like a failed second deletion.
+        last_nonce = st.session_state.get("last_schedule_delete_nonce")
+        if action_nonce is not None and action_nonce == last_nonce:
+            pass
+        elif event_id:
+            if action_nonce is not None:
+                st.session_state.last_schedule_delete_nonce = action_nonce
+
+            try:
+                # Read the latest persisted data instead of relying on the
+                # list captured before the component emitted its action.
+                if event_kind == "recurring":
+                    current_classes = get_recurring_classes()
+                    if any(
+                        str(item.id) == event_id for item in current_classes
+                    ):
+                        delete_recurring_class(event_id)
+                    else:
+                        st.info("Это удаление уже было обработано.")
+                else:
+                    current_events = get_schedule().events
+                    if any(
+                        str(item.id) == event_id for item in current_events
+                    ):
+                        delete_event(event_id)
+                    else:
+                        st.info("Это удаление уже было обработано.")
+
+                st.rerun()
+            except Exception as error:
+                st.error(f"Не удалось удалить событие: {error}")
 
     st.caption(
         f"Событий: {len(events)} · "
@@ -411,14 +472,41 @@ def _render_calendar(events, recurring_classes):
     )
 
 
+def _load_google_events(state, period, calendar_id):
+    try:
+        if isinstance(period, tuple) and len(period) == 2:
+            period_start, period_end = period
+        else:
+            period_start = period_end = period
+        events = GoogleCalendarClient().list_events(
+            datetime.combine(period_start, time.min),
+            datetime.combine(period_end + timedelta(days=1), time.min),
+            calendar_id.strip() or "primary",
+        )
+    except GoogleCalendarError as error:
+        message = str(error)
+    except Exception:
+        message = "Не удалось загрузить события Google Calendar."
+    else:
+        state["google_calendar_events"] = events
+        state["google_calendar_error"] = None
+        return
+
+    state.pop("google_calendar_events", None)
+    state["google_calendar_error"] = message
+
+
 def render():
     st.markdown(
         '<div class="title">Расписание</div>'
         '<p class="subtitle">'
-        'Твой персональный план занятий и событий на неделю.'
-        '</p>',
+        "Твой персональный план занятий и событий на неделю."
+        "</p>",
         unsafe_allow_html=True,
     )
+    hidden_notice = st.session_state.pop("google_calendar_hidden_notice", None)
+    if hidden_notice:
+        st.success(hidden_notice)
 
     try:
         schedule = get_schedule()
@@ -435,6 +523,88 @@ def render():
     _render_manage_recurring_classes(recurring_classes)
 
     st.divider()
+
+    with st.expander("Google Calendar (только чтение)"):
+        st.caption(
+            "События Google Calendar показываются отдельно от локального "
+            "расписания и не изменяются NeuroPlan."
+        )
+        google_col, date_col = st.columns(2)
+        with google_col:
+            google_calendar_id = st.text_input(
+                "ID календаря", value="primary", key="google_calendar_id"
+            )
+        with date_col:
+            default_period = calendar_week_bounds(
+                st.session_state.get("schedule_week_offset", 0)
+            )
+            sync_google_calendar_period(
+                st.session_state,
+                default_period,
+                legacy_default=(
+                    date.today(),
+                    date.today() + timedelta(days=6),
+                ),
+            )
+            google_period = st.date_input(
+                "Период Google Calendar",
+                value=default_period,
+                key="google_calendar_period",
+            )
+        if st.button("Загрузить события Google", key="load_google_events"):
+            _load_google_events(
+                st.session_state, google_period, google_calendar_id
+            )
+        if st.session_state.get("google_calendar_error"):
+            st.error(st.session_state.google_calendar_error)
+        elif "google_calendar_events" in st.session_state:
+            # Keep the MCP result intact; hidden IDs filter only the grid.
+            google_events, hidden_google_events = partition_google_events(
+                st.session_state.google_calendar_events,
+                load_hidden_google_event_ids(),
+            )
+            if not st.session_state.google_calendar_events:
+                st.info("За выбранный период событий нет.")
+            for event in google_events:
+                st.markdown(
+                    f"**{event['title']}** · "
+                    f"{event['start'].strftime('%d.%m.%Y %H:%M')}–"
+                    f"{event['end'].strftime('%H:%M')}"
+                )
+                if event.get("description"):
+                    st.caption(event["description"])
+
+            if hidden_google_events:
+                with st.expander(
+                    f"Ранее скрытые события ({len(hidden_google_events)})"
+                ):
+                    for event in hidden_google_events:
+                        event_id = str(event.get("id", ""))
+                        restore_col, action_col = st.columns([4, 1])
+                        with restore_col:
+                            st.markdown(
+                                f"**{event['title']}** · "
+                                f"{event['start'].strftime('%d.%m.%Y %H:%M')}–"
+                                f"{event['end'].strftime('%H:%M')}"
+                            )
+                        with action_col:
+                            if st.button(
+                                "Восстановить",
+                                key=f"restore_google_event_{event_id}",
+                                use_container_width=True,
+                            ):
+                                restore_google_event(event_id)
+                                hidden_notice = (
+                                    "Событие снова отображается в расписании."
+                                )
+                                st.session_state.update(
+                                    {
+                                        "google_calendar_hidden_notice": (
+                                            hidden_notice
+                                        )
+                                    }
+                                )
+                                st.rerun()
 
     if schedule.events:
         _render_statistics(schedule.events)

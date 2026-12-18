@@ -1,15 +1,14 @@
 from pathlib import Path
 
 import streamlit as st
-
 from components.sidebar import inject_css, render_sidebar
-
 from pages import assistant, dashboard, schedule
-
 
 st.set_page_config(
     page_title="NeuroPlan",
-    page_icon=str(Path(__file__).resolve().parent / "assets" / "logo_brain.png"),
+    page_icon=str(
+        Path(__file__).resolve().parent / "assets" / "logo_brain.png"
+    ),
     layout="wide",
     initial_sidebar_state="expanded",
 )

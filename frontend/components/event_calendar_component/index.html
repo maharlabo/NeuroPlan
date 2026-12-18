@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; background: transparent; }
+    #calendar-root { width: 100%; overflow-x: auto; overflow-y: hidden; }
+    .week-event-action[hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="calendar-root"></div>
+  <script>
+    const root = document.getElementById("calendar-root");
+
+    function sendValue(value) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        value: { ...value, nonce: Date.now() }
+      }, "*");
+    }
+
+    function setFrameHeight() {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: Math.max(100, root.scrollHeight + 4)
+      }, "*");
+    }
+
+    function clearSelection() {
+      root.querySelectorAll(".week-event-wrap.selected").forEach((item) => {
+        item.classList.remove("selected", "action-above");
+      });
+      root.querySelectorAll('[data-action="delete"]').forEach((button) => {
+        button.hidden = true;
+      });
+      root.querySelectorAll('[data-action="hide"]').forEach((button) => {
+        button.hidden = true;
+      });
+    }
+
+    window.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "streamlit:render") return;
+      root.innerHTML = (event.data.args || {}).html || "";
+      requestAnimationFrame(setFrameHeight);
+    });
+
+    root.addEventListener("click", (event) => {
+      const eventAction = event.target.closest(
+        '[data-action="delete"], [data-action="hide"]'
+      );
+      if (eventAction) {
+        event.preventDefault();
+        event.stopPropagation();
+        sendValue({ action: eventAction.dataset.action,
+                    event_id: eventAction.dataset.eventId,
+                    event_kind: eventAction.dataset.eventKind });
+        return;
+      }
+
+      const eventBlock = event.target.closest('[data-action="select"]');
+      if (eventBlock) {
+        event.preventDefault();
+        event.stopPropagation();
+        const wrapper = eventBlock.closest(".week-event-wrap");
+        const wasSelected = wrapper.classList.contains("selected");
+        clearSelection();
+        if (!wasSelected) {
+          wrapper.classList.add("selected");
+          const action = wrapper.querySelector(
+            '[data-action="delete"], [data-action="hide"]'
+          );
+          if (action) {
+            // У нижнего края календаря показываем действие над событием,
+            // чтобы кнопку не обрезала видимая область iframe.
+            const rootRect = root.getBoundingClientRect();
+            const wrapperRect = wrapper.getBoundingClientRect();
+            if (rootRect.bottom - wrapperRect.bottom < 64) {
+              wrapper.classList.add("action-above");
+            }
+            action.hidden = false;
+          }
+        }
+        return;
+      }
+
+      clearSelection();
+    });
+
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const eventBlock = event.target.closest('[data-action="select"]');
+      if (!eventBlock) return;
+      event.preventDefault();
+      const wrapper = eventBlock.closest(".week-event-wrap");
+      clearSelection();
+      wrapper.classList.add("selected");
+      const action = wrapper.querySelector(
+        '[data-action="delete"], [data-action="hide"]'
+      );
+      if (action) {
+        const rootRect = root.getBoundingClientRect();
+        const wrapperRect = wrapper.getBoundingClientRect();
+        if (rootRect.bottom - wrapperRect.bottom < 64) {
+          wrapper.classList.add("action-above");
+        }
+        action.hidden = false;
+      }
+    });
+
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+  </script>
+</body>
+</html>

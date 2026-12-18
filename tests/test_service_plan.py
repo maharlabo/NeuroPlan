@@ -1,130 +1,44 @@
 from datetime import datetime
 
-import backend.service as service
-from backend.agents.reviewer import ReviewResult
-from backend.models import (
-    Availability,
-    Priority,
-    Schedule,
-    ScheduleEvent,
-    Task,
-)
+from backend import service, storage
+from backend.models import EventType, Task
 
 
-def test_generate_plan(monkeypatch):
+def test_confirmed_task_operation_persists_task_and_study_events(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
     task = Task(
-        id="1",
-        title="Лабораторная работа",
-        subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=120,
-        difficulty=3,
-        priority=Priority.HIGH,
+        id="plan-task", title="Подготовка", subject="Python",
+        deadline=datetime(2026, 12, 5, 18),
+        daily_study_target_minutes=60,
     )
+    event = {
+        "id": "study-1", "title": "Подготовка по Python",
+        "start": "2026-12-02T09:00:00",
+        "end": "2026-12-02T10:00:00",
+        "type": EventType.STUDY.value, "task_id": task.id,
+    }
 
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="13:00",
-        )
-    ]
+    service.apply_operation({
+        "type": "add_task",
+        "task": task.model_dump(mode="json"),
+        "events": [event],
+    })
 
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="1",
-                title="Лабораторная работа",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 11, 0),
-            )
-        ]
-    )
+    assert service.get_tasks() == [task]
+    saved = service.get_schedule()
+    assert len(saved.events) == 1
+    assert saved.events[0].task_id == task.id
+    assert saved.events[0].type == EventType.STUDY
 
-    review = ReviewResult(
-        is_valid=True,
-        summary="Расписание составлено успешно",
-        issues=[],
-        recommendations=[],
-    )
 
-    saved_data = {}
-
+def test_process_message_returns_assistant_response(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
     monkeypatch.setattr(
         service,
-        "load_tasks",
-        lambda: [task],
+        "run_assistant",
+        lambda **_: {"response": "Ответ на вопрос", "mode": "conversation"},
     )
-
-    monkeypatch.setattr(
-        service,
-        "load_availability",
-        lambda: availability,
-    )
-
-    monkeypatch.setattr(
-        service,
-        "run_planner",
-        lambda tasks, availability: {
-            "tasks": tasks,
-            "schedule": schedule,
-            "review": review,
-        },
-    )
-
-    monkeypatch.setattr(
-        service,
-        "save_tasks",
-        lambda tasks: saved_data.update({"tasks": tasks}),
-    )
-
-    monkeypatch.setattr(
-        service,
-        "save_schedule",
-        lambda schedule: saved_data.update({"schedule": schedule}),
-    )
-
-    result_schedule, result_review = service.generate_plan()
-
-    assert result_schedule == schedule
-    assert result_review == review
-    assert saved_data["tasks"] == [task]
-    assert saved_data["schedule"] == schedule
-
-
-def test_ask_assistant(monkeypatch):
-    task = Task(
-        id="1",
-        title="Лабораторная работа",
-        subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=120,
-        difficulty=3,
-        priority=Priority.HIGH,
-    )
-
-    schedule = Schedule()
-
-    monkeypatch.setattr(
-        service,
-        "load_tasks",
-        lambda: [task],
-    )
-
-    monkeypatch.setattr(
-        service,
-        "load_schedule",
-        lambda: schedule,
-    )
-
-    monkeypatch.setattr(
-        service,
-        "answer_question",
-        lambda question, tasks, schedule: f"Ответ на: {question}",
-    )
-
-    result = service.ask_assistant("Какие задания у меня есть?")
-
-    assert result == "Ответ на: Какие задания у меня есть?"
+    result = service.process_message("Какие задания?")
+    assert result["response"] == "Ответ на вопрос"

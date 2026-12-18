@@ -1,235 +1,129 @@
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
 from backend.agents import analyzer, assistant, reviewer, scheduler
 from backend.models import (
-    Availability,
+    CalendarEvent,
+    EventType,
     Priority,
+    RecurringClass,
     Schedule,
-    ScheduleEvent,
     Task,
+    UserSettings,
 )
 
 
-def create_task(
-    task_id="1",
-    estimated_duration=60,
-    difficulty=3,
-    priority=Priority.MEDIUM,
-):
-    return Task(
-        id=task_id,
-        title="Лабораторная работа",
-        subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=estimated_duration,
-        difficulty=difficulty,
-        priority=priority,
-    )
+def make_task(**overrides):
+    values = {
+        "id": "task-1",
+        "title": "Лабораторная работа",
+        "subject": "Python",
+        "deadline": datetime(2026, 12, 5, 18),
+        "daily_study_target_minutes": 60,
+        "difficulty": 3,
+        "priority": Priority.MEDIUM,
+    }
+    values.update(overrides)
+    return Task(**values)
 
 
-# ANALYZER
-
-
-def test_analyze_task(monkeypatch):
-    class FakeStructuredLLM:
+def test_analyzer_uses_structured_mock(monkeypatch):
+    class StructuredLLM:
         def invoke(self, prompt):
             assert "Лабораторная работа" in prompt
-
-            return analyzer.AnalysisResult(
-                difficulty=4,
-                estimated_duration=120,
-                priority=Priority.HIGH,
-            )
+            return analyzer.AnalysisResult(difficulty=4, priority="high")
 
     class FakeLLM:
         def with_structured_output(self, model, method):
-            assert model == analyzer.AnalysisResult
-            return FakeStructuredLLM()
+            assert model is analyzer.AnalysisResult
+            assert method == "json_schema"
+            return StructuredLLM()
 
-    monkeypatch.setattr(
-        analyzer,
-        "ChatOllama",
-        lambda **kwargs: FakeLLM(),
-    )
-
-    task = Task(
-        id="1",
-        title="Лабораторная работа",
-        subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-05T18:00:00",
-    )
-
-    result = analyzer.analyze_task(task)
-
+    monkeypatch.setattr(analyzer, "ChatOllama", lambda **_: FakeLLM())
+    result = analyzer.analyze_task(make_task(difficulty=None))
     assert result.difficulty == 4
-    assert result.estimated_duration == 120
     assert result.priority == Priority.HIGH
 
 
-# SCHEDULER
-
-
-def test_generate_schedule():
-    task = create_task(estimated_duration=120)
-
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="13:00",
+def test_scheduler_respects_classes_and_daily_limit():
+    settings = UserSettings(
+        daily_study_minutes=60,
+        daily_start_time="08:00",
+        daily_end_time="22:00",
+        daily_commute_minutes=0,
+        daily_rest_minutes=30,
+    )
+    recurring = RecurringClass(
+        id="class-1", title="Пара", day_of_week=2,
+        start_time="09:00", end_time="11:00",
+    )
+    result = scheduler.generate_schedule(
+        [make_task()], [recurring], settings,
+        now=datetime(2026, 12, 2, 8),
+    )
+    assert result.events
+    assert result.is_feasible
+    minutes_by_day = {}
+    for event in result.events:
+        minutes_by_day[event.start.date()] = (
+            minutes_by_day.get(event.start.date(), 0)
+            + int((event.end - event.start).total_seconds() // 60)
         )
+    assert minutes_by_day == {
+        date(2026, 12, 2): 60,
+        date(2026, 12, 3): 60,
+        date(2026, 12, 4): 60,
+    }
+    assert all(
+        minutes <= settings.daily_study_minutes
+        for minutes in minutes_by_day.values()
+    )
+    assert all(
+        event.end <= datetime(2026, 12, 2, 9)
+        or event.start >= datetime(2026, 12, 2, 11, 30)
+        for event in result.events
+    )
+
+
+def test_reviewer_reports_overlapping_proposed_events():
+    task = make_task()
+    events = [
+        CalendarEvent(
+            id="event-1", task_id=task.id, title="Блок 1",
+            start=datetime(2026, 12, 2, 9),
+            end=datetime(2026, 12, 2, 10), type=EventType.STUDY,
+        ),
+        CalendarEvent(
+            id="event-2", task_id=task.id, title="Блок 2",
+            start=datetime(2026, 12, 2, 9, 30),
+            end=datetime(2026, 12, 2, 10, 30), type=EventType.STUDY,
+        ),
     ]
-
-    schedule = scheduler.generate_schedule(
-        tasks=[task],
-        availability=availability,
-        now=datetime(2026, 12, 1, 8, 0),
-    )
-
-    assert len(schedule.events) == 2
-
-    assert schedule.events[0].start == datetime(2026, 12, 1, 9, 0)
-
-    assert schedule.events[0].end == datetime(2026, 12, 1, 10, 30)
-
-    assert schedule.events[1].start == datetime(2026, 12, 1, 10, 45)
-
-
-# REVIEWER
-
-
-def test_review_schedule(monkeypatch):
-    class FakeStructuredLLM:
-        def invoke(self, prompt):
-            assert "Лабораторная работа" in prompt
-
-            return reviewer.ReviewResult(
-                is_valid=True,
-                summary="Расписание составлено корректно",
-                issues=[],
-                recommendations=[],
-            )
-
-    class FakeLLM:
-        def with_structured_output(self, model, method):
-            assert model == reviewer.ReviewResult
-            return FakeStructuredLLM()
-
-    monkeypatch.setattr(
-        reviewer,
-        "ChatOllama",
-        lambda **kwargs: FakeLLM(),
-    )
-
-    task = create_task(estimated_duration=60)
-
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="1",
-                title="Лабораторная работа",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 0),
-            )
-        ]
-    )
-
-    result = reviewer.review_schedule(
-        tasks=[task],
-        schedule=schedule,
-    )
-
-    assert result.is_valid is True
-    assert result.issues == []
-    assert isinstance(result.summary, str)
-
-
-def test_review_schedule_with_issues(monkeypatch):
-    class FakeStructuredLLM:
-        def invoke(self, prompt):
-            return reviewer.ReviewResult(
-                is_valid=True,
-                summary="Расписание проверено",
-                issues=[],
-                recommendations=[],
-            )
-
-    class FakeLLM:
-        def with_structured_output(self, model, method):
-            return FakeStructuredLLM()
-
-    monkeypatch.setattr(
-        reviewer,
-        "ChatOllama",
-        lambda **kwargs: FakeLLM(),
-    )
-
-    task = create_task(estimated_duration=120)
-
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="1",
-                title="Лабораторная работа",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 0),
-            )
-        ]
-    )
-
-    result = reviewer.review_schedule(
-        tasks=[task],
-        schedule=schedule,
-    )
-
+    result = reviewer.review_schedule([task], Schedule(events=events))
     assert result.is_valid is False
-    assert any("60 minutes" in issue for issue in result.issues)
+    assert any("пересекаются" in issue for issue in result.issues)
 
 
-# ASSISTANT
-
-
-def test_answer_question(monkeypatch):
+def test_assistant_uses_current_string_prompt(monkeypatch):
     class FakeResponse:
         content = "Я помогу тебе организовать расписание."
 
     class FakeLLM:
         def invoke(self, prompt):
+            assert isinstance(prompt, str)
             assert "Чем ты можешь помочь?" in prompt
+            assert "Всегда отвечай на русском языке" in prompt
             return FakeResponse()
 
-    monkeypatch.setattr(
-        assistant,
-        "ChatOllama",
-        lambda **kwargs: FakeLLM(),
+    monkeypatch.setattr(assistant, "ChatOllama", lambda **_: FakeLLM())
+    answer = assistant.answer_assistant(
+        "Чем ты можешь помочь?", [], Schedule()
     )
-
-    answer = assistant.answer_question(
-        question="Чем ты можешь помочь?",
-        tasks=[],
-        schedule=Schedule(),
-    )
-
     assert answer == "Я помогу тебе организовать расписание."
 
 
-def test_assistant_empty_question():
+@pytest.mark.parametrize("message", ["", " " , "a" * 2001])
+def test_assistant_rejects_invalid_message(message):
     with pytest.raises(ValueError):
-        assistant.answer_question(
-            question="   ",
-            tasks=[],
-            schedule=Schedule(),
-        )
-
-
-def test_assistant_question_too_long():
-    with pytest.raises(ValueError):
-        assistant.answer_question(
-            question="a" * 2001,
-            tasks=[],
-            schedule=Schedule(),
-        )
+        assistant.answer_assistant(message, [], Schedule())

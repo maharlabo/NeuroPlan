@@ -3,7 +3,6 @@ from pathlib import Path
 
 import streamlit as st
 
-
 APPEARANCE_FILE = (
     Path(__file__).resolve().parents[2] / "data" / "appearance.json"
 )
@@ -46,7 +45,10 @@ def render() -> None:
 
     appearance = _load_appearance()
 
-    st.markdown('<div class="panel-title">Внешний вид</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="panel-title">Внешний вид</div>',
+        unsafe_allow_html=True,
+    )
 
     with st.form("appearance_settings_form"):
         theme = st.radio(

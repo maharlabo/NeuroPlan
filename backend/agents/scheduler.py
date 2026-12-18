@@ -12,7 +12,6 @@ from backend.models import (
     UserSettings,
 )
 
-
 DEFAULT_DAY_END = "22:00"
 BREAK_MINUTES = 15
 
@@ -28,6 +27,14 @@ def _to_local_naive(value: datetime) -> datetime:
         return value.astimezone().replace(tzinfo=None)
 
     return value
+
+
+def _ceil_to_minute(value: datetime) -> datetime:
+    """Round a time forward to minute precision without moving it earlier."""
+    rounded = value.replace(second=0, microsecond=0)
+    if value.second or value.microsecond:
+        rounded += timedelta(minutes=1)
+    return rounded
 
 
 def _get_study_event_title(task: Task) -> str:
@@ -348,9 +355,9 @@ def generate_schedule(
     existing_schedule: Schedule | None = None,
     now: datetime | None = None,
 ) -> Schedule:
-    current_time = _to_local_naive(
-        now if now is not None else datetime.now()
-    ).replace(second=0, microsecond=0)
+    current_time = _ceil_to_minute(
+        _to_local_naive(now if now is not None else datetime.now())
+    )
 
     existing_events = (
         existing_schedule.events
@@ -544,7 +551,6 @@ def generate_schedule(
             actual = task_day_actual.get((task.id, day), 0)
 
             if actual < target:
-                missing = target - actual
                 warnings.append(
                     f"{day.strftime('%d.%m.%Y')}: для задания "
                     f"«{task.title}» удалось выделить "

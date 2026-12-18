@@ -18,6 +18,9 @@ from backend.models import (
     Task,
     UserSettings,
 )
+from backend.time_parser import (
+    extract_task_daily_minutes_from_answer,
+)
 
 
 class AssistantState(TypedDict, total=False):
@@ -459,6 +462,13 @@ def detect_intent_node(state: AssistantState) -> dict:
         draft_intent = draft.get("intent")
         draft_data = draft.get("data", {})
 
+        is_waiting_for_task_title = (
+            draft_intent == IntentType.ADD_TASK.value
+            and not draft_data.get("task_title")
+            and "как называется задание"
+            in last_assistant_message.casefold()
+        )
+
         is_waiting_for_task_deadline = (
             draft_intent == IntentType.ADD_TASK.value
             and not draft_data.get("task_deadline")
@@ -522,7 +532,8 @@ def detect_intent_node(state: AssistantState) -> dict:
         )
 
         if (
-            is_waiting_for_task_deadline
+            is_waiting_for_task_title
+            or is_waiting_for_task_deadline
             or is_waiting_for_task_topics
             or is_waiting_for_task_settings
             or is_waiting_for_task_difficulty
@@ -728,6 +739,34 @@ def extract_node(state: AssistantState) -> dict:
         )
 
     if (
+        intent == IntentType.ADD_TASK
+        and not previous_data.get("task_title")
+        and (
+            draft.get("awaiting_field") == "task_title"
+            or "как называется задание" in last_assistant_lower
+        )
+    ):
+        # A direct answer to this explicit question is the task title.
+        title_answer = message.strip().strip("«»\"' ")
+        if title_answer.casefold() not in {
+            "не знаю", "пока не знаю", "не важно",
+        }:
+            new_data["task_title"] = title_answer
+
+    if (
+        intent == IntentType.ADD_TASK
+        and draft.get("awaiting_field") == "task_daily_study_minutes"
+    ):
+        daily_minutes = extract_task_daily_minutes_from_answer(message)
+        if daily_minutes is not None:
+            new_data["task_daily_study_minutes"] = daily_minutes
+            new_data["task_daily_study_time_unknown"] = False
+        elif message.casefold().strip().rstrip(".!?") in {
+            "не знаю", "затрудняюсь", "не могу оценить",
+        }:
+            new_data["task_daily_study_time_unknown"] = True
+
+    if (
         intent == IntentType.ADD_EVENT
         and not previous_data.get("event_title")
         and "как назовём событие" in last_assistant_lower
@@ -894,6 +933,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
                 intent,
                 data,
                 "Как называется задание?",
+                awaiting_field="task_title",
             )
 
         if not data.get("task_subject"):
@@ -901,6 +941,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
                 intent,
                 data,
                 "По какому предмету это задание?",
+                awaiting_field="task_subject",
             )
 
         if not data.get("task_deadline"):
@@ -908,6 +949,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
                 intent,
                 data,
                 "Когда нужно сдать задание? Укажи дату дедлайна.",
+                awaiting_field="task_deadline",
             )
 
         if (

@@ -3,7 +3,6 @@ from html import escape
 from uuid import uuid4
 
 import streamlit as st
-
 from components.task_card import render_task_card
 
 from backend.models import Task, TaskStatus
@@ -13,7 +12,6 @@ from backend.service import (
     get_tasks,
     update_task,
 )
-
 
 PRIORITY_COLORS = {
     "high": "#a78bfa",

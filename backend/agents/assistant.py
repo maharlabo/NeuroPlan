@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 from dotenv import load_dotenv
 from langchain_ollama import ChatOllama
@@ -111,9 +112,24 @@ def answer_assistant(
 
     answer = str(response.content).strip()
 
+    answer = re.sub(
+        r"^(?:Вот как я бы ответил на это сообщение:|"
+        r"Вот как я бы ответил:|Возможный ответ:|Ответ:)\s*",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    ).strip()
+
     if not answer:
         raise RuntimeError(
             "AI Assistant returned an empty response"
+        )
+
+    cjk_characters = r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]"
+    if re.search(cjk_characters, answer):
+        return (
+            "Не удалось сформулировать ответ по-русски. "
+            "Попробуй задать вопрос иначе."
         )
 
     return answer

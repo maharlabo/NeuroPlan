@@ -1,161 +1,112 @@
 from datetime import datetime
 
-from backend.agents.reviewer import (
-    _check_schedule,
-    review_schedule,
-)
+from backend.agents.reviewer import review_schedule
+from backend.agents.scheduler import generate_schedule
 from backend.models import (
-    Priority,
+    CalendarEvent,
+    EventType,
     Schedule,
-    ScheduleEvent,
     Task,
+    UserSettings,
 )
 
 
-def test_review_schedule():
-    task = Task(
-        id="1",
-        title="Лабораторная работа",
-        subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=120,
-        difficulty=3,
-        priority=Priority.HIGH,
+def make_task(task_id="task-1", deadline=datetime(2026, 12, 5, 18)):
+    return Task(
+        id=task_id, title="Лабораторная работа", subject="Python",
+        deadline=deadline, daily_study_target_minutes=60,
     )
 
+
+def make_event(event_id, task_id, start, end):
+    return CalendarEvent(
+        id=event_id, task_id=task_id, title=f"Учебный блок {event_id}",
+        start=start, end=end, type=EventType.STUDY,
+    )
+
+
+def test_review_accepts_nonconflicting_schedule():
+    task = make_task()
     schedule = Schedule(
         events=[
-            ScheduleEvent(
-                task_id="1",
-                title="Лабораторная работа",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 30),
+            make_event(
+                "e1", task.id, datetime(2026, 12, 1, 9),
+                datetime(2026, 12, 1, 10),
             ),
-            ScheduleEvent(
-                task_id="1",
-                title="Лабораторная работа",
-                start=datetime(2026, 12, 1, 10, 45),
-                end=datetime(2026, 12, 1, 11, 15),
+            make_event(
+                "e2", task.id, datetime(2026, 12, 1, 10, 15),
+                datetime(2026, 12, 1, 11),
             ),
         ]
     )
-
-    result = review_schedule(
-        tasks=[task],
-        schedule=schedule,
-    )
-
-    assert isinstance(result.is_valid, bool)
+    result = review_schedule([task], schedule)
+    assert result.is_valid
+    assert result.issues == []
     assert isinstance(result.summary, str)
-    assert isinstance(result.issues, list)
-    assert isinstance(result.recommendations, list)
 
 
-def test_insufficient_scheduled_time():
-    task = Task(
-        id="2",
-        title="Большая лабораторная",
-        subject="Python",
-        description="Тест",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=120,
+def test_scheduler_reports_unallocated_target_when_time_is_short():
+    task = make_task(deadline=datetime(2026, 12, 3, 18))
+    settings = UserSettings(
+        daily_study_minutes=60,
+        daily_start_time="09:00",
+        daily_end_time="09:30",
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
     )
+    schedule = generate_schedule(
+        [task], [], settings, now=datetime(2026, 12, 2, 8),
+    )
+    assert schedule.unallocated_minutes == 30
+    assert schedule.is_feasible is False
 
+
+def test_review_reports_overlapping_proposed_events():
+    task = make_task()
     schedule = Schedule(
         events=[
-            ScheduleEvent(
-                task_id="2",
-                title="Большая лабораторная",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 0),
-            )
-        ]
-    )
-
-    issues = _check_schedule([task], schedule)
-
-    assert any("60 minutes" in issue for issue in issues)
-
-
-def test_overlapping_events():
-    task = Task(
-        id="3",
-        title="Задание",
-        subject="Python",
-        description="Тест",
-        deadline="2026-12-05T18:00:00",
-        estimated_duration=120,
-    )
-
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="3",
-                title="Первое событие",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 12, 0),
+            make_event(
+                "e1", task.id, datetime(2026, 12, 1, 9),
+                datetime(2026, 12, 1, 12),
             ),
-            ScheduleEvent(
-                task_id="3",
-                title="Второе событие",
-                start=datetime(2026, 12, 1, 10, 0),
-                end=datetime(2026, 12, 1, 10, 30),
+            make_event(
+                "e2", task.id, datetime(2026, 12, 1, 10),
+                datetime(2026, 12, 1, 10, 30),
             ),
-            ScheduleEvent(
-                task_id="3",
-                title="Третье событие",
-                start=datetime(2026, 12, 1, 11, 0),
-                end=datetime(2026, 12, 1, 11, 30),
+            make_event(
+                "e3", task.id, datetime(2026, 12, 1, 11),
+                datetime(2026, 12, 1, 11, 30),
             ),
         ]
     )
+    result = review_schedule([task], schedule)
+    overlaps = [
+        issue for issue in result.issues if "пересекаются" in issue
+    ]
+    assert len(overlaps) == 2
 
-    issues = _check_schedule([task], schedule)
 
-    overlap_issues = [issue for issue in issues if "overlap" in issue]
-
-    assert len(overlap_issues) == 2
-
-
-def test_event_exceeds_deadline():
-    task = Task(
-        id="4",
-        title="Задание с дедлайном",
-        subject="Python",
-        description="Тест",
-        deadline="2026-12-01T10:00:00",
-        estimated_duration=60,
+def test_review_reports_event_after_deadline():
+    task = make_task(deadline=datetime(2026, 12, 1, 10))
+    result = review_schedule(
+        [task],
+        Schedule(
+            events=[
+                make_event(
+                    "late", task.id, datetime(2026, 12, 1, 9),
+                    datetime(2026, 12, 1, 10, 30),
+                ),
+            ]
+        ),
     )
+    assert not result.is_valid
+    assert any("за срок сдачи" in issue for issue in result.issues)
 
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="4",
-                title="Задание с дедлайном",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 30),
-            )
-        ]
+
+def test_review_reports_unknown_task_reference():
+    event = make_event(
+        "orphan", "missing-task", datetime(2026, 12, 1, 9),
+        datetime(2026, 12, 1, 10),
     )
-
-    issues = _check_schedule([task], schedule)
-
-    assert any("exceeds the deadline" in issue for issue in issues)
-
-
-def test_event_references_nonexistent_task():
-    schedule = Schedule(
-        events=[
-            ScheduleEvent(
-                task_id="unknown",
-                title="Неизвестное задание",
-                start=datetime(2026, 12, 1, 9, 0),
-                end=datetime(2026, 12, 1, 10, 0),
-            )
-        ]
-    )
-
-    issues = _check_schedule([], schedule)
-
-    assert any("nonexistent task" in issue for issue in issues)
+    result = review_schedule([], Schedule(events=[event]))
+    assert any("несуществующим заданием" in issue for issue in result.issues)

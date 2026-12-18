@@ -281,6 +281,7 @@ def inject_css():
         pointer-events: none;
         user-select: none;
         -webkit-user-drag: none;
+        transform: translateY(-4px);
     }
 
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {
@@ -308,7 +309,8 @@ def inject_css():
         background: #29204f;
     }
 
-    [data-testid="stSidebar"] [data-testid="stPageLink"] a[aria-current="page"] {
+    [data-testid="stSidebar"] [data-testid="stPageLink"]
+    a[aria-current="page"] {
         background: linear-gradient(105deg,#7038e8,#5120bf);
         color: #fff !important;
         animation: nav-glow .25s ease-out;

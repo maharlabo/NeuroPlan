@@ -1,6 +1,8 @@
 
 import json
+from contextlib import suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -70,13 +72,30 @@ def save_data(
     else:
         json_data = data.model_dump(mode="json")
 
-    with path.open("w", encoding="utf-8") as file:
-        json.dump(
-            json_data,
-            file,
-            ensure_ascii=False,
-            indent=4,
-        )
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            json.dump(
+                json_data,
+                file,
+                ensure_ascii=False,
+                indent=4,
+            )
+
+        temporary_path.replace(path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
 
 
 # Задания

@@ -1,6 +1,25 @@
 
 # Environment
 .env
+.env.*
+!.env.example
+credentials*.json
+client_secret*.json
+token*.json
+*token*.json
+*.token
+.google-calendar-tokens.json
+*.pem
+*.p12
+*.pfx
+*.key
+
+# Local user data. Keep personal JSON files out of the repository.
+data/*.json
+data/**/*.json
+
+# OAuth and other local secrets
+.secrets/
 .venv/
 venv/
 

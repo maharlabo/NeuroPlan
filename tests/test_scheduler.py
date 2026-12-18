@@ -1,217 +1,157 @@
 from datetime import datetime
 
+import pytest
+
 from backend.agents.scheduler import generate_schedule
-from backend.models import Availability, Priority, Task
+from backend.models import (
+    CalendarEvent,
+    EventType,
+    RecurringClass,
+    Schedule,
+    Task,
+    TaskStatus,
+    UserSettings,
+)
 
 
-def test_generate_schedule():
-    task = Task(
-        id="1",
+def _task(task_id="task-1", target=120, deadline="2026-12-02T18:00:00"):
+    return Task(
+        id=task_id,
         title="Лабораторная работа",
         subject="Python",
-        description="Реализовать приложение",
-        deadline="2026-12-01T18:00:00",
-        estimated_duration=120,
-        difficulty=3,
-        priority=Priority.HIGH,
+        deadline=deadline,
+        daily_study_target_minutes=target,
     )
 
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="13:00",
-        )
-    ]
 
+def _settings(start="09:00", end="13:00", daily_minutes=240):
+    return UserSettings(
+        daily_study_minutes=daily_minutes,
+        daily_start_time=start,
+        daily_end_time=end,
+        daily_commute_minutes=0,
+        daily_rest_minutes=0,
+    )
+
+
+def test_generate_schedule_places_requested_study_time():
     schedule = generate_schedule(
-        tasks=[task],
-        availability=availability,
-        now=datetime(2026, 12, 1, 8, 0),
-    )
-
-    assert len(schedule.events) == 2
-
-    total_duration = sum(
-        int((event.end - event.start).total_seconds() // 60)
-        for event in schedule.events
-    )
-
-    assert total_duration == 120
-
-    assert schedule.events[0].start == datetime(2026, 12, 1, 9, 0)
-    assert schedule.events[0].end == datetime(2026, 12, 1, 10, 30)
-
-    assert schedule.events[1].start == datetime(2026, 12, 1, 10, 45)
-
-
-def test_insufficient_time():
-    task = Task(
-        id="2",
-        title="Большая лабораторная",
-        subject="Python",
-        description="Большое задание",
-        deadline="2026-12-01T18:00:00",
-        estimated_duration=120,
-        difficulty=4,
-        priority=Priority.HIGH,
-    )
-
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="10:00",
-        )
-    ]
-
-    schedule = generate_schedule(
-        tasks=[task],
-        availability=availability,
-        now=datetime(2026, 12, 1, 8, 0),
+        tasks=[_task()],
+        recurring_classes=[],
+        settings=_settings(),
+        now=datetime(2026, 12, 1, 8),
     )
 
     assert len(schedule.events) == 1
-
-    duration = (
-        schedule.events[0].end - schedule.events[0].start
-    ).total_seconds() // 60
-
-    assert duration == 60
+    event = schedule.events[0]
+    assert event.start == datetime(2026, 12, 1, 9)
+    assert event.end == datetime(2026, 12, 1, 11)
+    assert schedule.unallocated_minutes == 0
 
 
-def test_overlapping_availability():
-    task = Task(
-        id="3",
-        title="Тестовое задание",
-        subject="Python",
-        description="Проверка интервалов",
-        deadline="2026-12-01T18:00:00",
-        estimated_duration=120,
-        difficulty=2,
-        priority=Priority.MEDIUM,
+def test_insufficient_time_is_reported_as_unallocated():
+    schedule = generate_schedule(
+        tasks=[_task(target=120)],
+        recurring_classes=[],
+        settings=_settings(end="10:00", daily_minutes=60),
+        now=datetime(2026, 12, 1, 8),
     )
 
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="11:00",
-        ),
-        Availability(
-            day_of_week=1,
-            start_time="10:00",
-            end_time="12:00",
-        ),
-    ]
+    assert len(schedule.events) == 1
+    duration = (
+        schedule.events[0].end - schedule.events[0].start
+    ).seconds // 60
+    assert duration == 60
+    assert schedule.unallocated_minutes == 60
+    assert not schedule.is_feasible
+
+
+def test_existing_events_are_respected_without_overlapping_new_events():
+    existing = Schedule(
+        events=[
+            CalendarEvent(
+                id="personal-1",
+                title="Встреча",
+                start=datetime(2026, 12, 1, 10),
+                end=datetime(2026, 12, 1, 11),
+                type=EventType.PERSONAL,
+            )
+        ]
+    )
 
     schedule = generate_schedule(
-        tasks=[task],
-        availability=availability,
-        now=datetime(2026, 12, 1, 8, 0),
+        tasks=[_task()],
+        recurring_classes=[],
+        settings=_settings(),
+        existing_schedule=existing,
+        now=datetime(2026, 12, 1, 8),
     )
 
     assert len(schedule.events) == 2
-
-    assert schedule.events[0].start == datetime(2026, 12, 1, 9, 0)
-    assert schedule.events[1].start == datetime(2026, 12, 1, 10, 45)
+    assert schedule.events[0].start == datetime(2026, 12, 1, 9)
+    assert schedule.events[0].end <= existing.events[0].start
+    assert schedule.events[1].start >= existing.events[0].end
 
 
 def test_completed_task_is_skipped():
-    task = Task(
-        id="4",
-        title="Выполненное задание",
-        subject="Python",
-        description="Уже выполнено",
-        deadline="2026-12-01T18:00:00",
-        estimated_duration=60,
-        difficulty=2,
-        priority=Priority.LOW,
-        is_completed=True,
-    )
-
-    availability = [
-        Availability(
-            day_of_week=1,
-            start_time="09:00",
-            end_time="13:00",
-        )
-    ]
+    task = _task(target=60)
+    task.status = TaskStatus.COMPLETED
 
     schedule = generate_schedule(
         tasks=[task],
-        availability=availability,
-        now=datetime(2026, 12, 1, 8, 0),
+        recurring_classes=[],
+        settings=_settings(),
+        now=datetime(2026, 12, 1, 8),
     )
 
-    assert len(schedule.events) == 0
+    assert schedule.events == []
+    assert schedule.unallocated_minutes == 0
 
 
-def test_no_availability():
-    task = Task(
-        id="5",
-        title="Задание",
-        subject="Python",
-        description="Тест",
-        deadline="2026-12-01T18:00:00",
-        estimated_duration=60,
-        difficulty=2,
-        priority=Priority.MEDIUM,
+def test_no_free_time_reports_unallocated_target():
+    existing = Schedule(
+        events=[
+            CalendarEvent(
+                id="personal-1",
+                title="Занято",
+                start=datetime(2026, 12, 1, 9),
+                end=datetime(2026, 12, 1, 13),
+                type=EventType.PERSONAL,
+            )
+        ]
     )
 
     schedule = generate_schedule(
-        tasks=[task],
-        availability=[],
-        now=datetime(2026, 12, 1, 8, 0),
+        tasks=[_task(target=60)],
+        recurring_classes=[],
+        settings=_settings(),
+        existing_schedule=existing,
+        now=datetime(2026, 12, 1, 8),
     )
 
-    assert len(schedule.events) == 0
+    assert schedule.events == []
+    assert schedule.unallocated_minutes == 60
 
 
 def test_scheduler_does_not_use_gaps_between_university_classes():
-    from backend.models import RecurringClass, UserSettings
-
-    task = Task(
-        id="university-gap-test",
-        title="Контрольная",
-        subject="ИПР",
-        deadline="2026-12-02T23:59:00",
-        estimated_duration=60,
-        difficulty=3,
-        priority=Priority.MEDIUM,
-    )
-
     classes = [
         RecurringClass(
-            id="class-1",
-            title="Пара 1",
+            id=f"class-{index}",
+            title=f"Пара {index}",
             day_of_week=2,
-            start_time="10:45",
-            end_time="12:15",
-        ),
-        RecurringClass(
-            id="class-2",
-            title="Пара 2",
-            day_of_week=2,
-            start_time="13:00",
-            end_time="14:30",
-        ),
-        RecurringClass(
-            id="class-3",
-            title="Пара 3",
-            day_of_week=2,
-            start_time="14:45",
-            end_time="16:15",
-        ),
-        RecurringClass(
-            id="class-4",
-            title="Пара 4",
-            day_of_week=2,
-            start_time="16:30",
-            end_time="18:00",
-        ),
+            start_time=start,
+            end_time=end,
+        )
+        for index, (start, end) in enumerate(
+            [
+                ("10:45", "12:15"),
+                ("13:00", "14:30"),
+                ("14:45", "16:15"),
+                ("16:30", "18:00"),
+            ],
+            start=1,
+        )
     ]
-
     settings = UserSettings(
         daily_study_minutes=360,
         daily_start_time="12:15",
@@ -221,59 +161,34 @@ def test_scheduler_does_not_use_gaps_between_university_classes():
     )
 
     schedule = generate_schedule(
-        tasks=[task],
+        tasks=[_task(deadline="2026-12-03T23:59:00")],
         recurring_classes=classes,
         settings=settings,
-        now=datetime(2026, 12, 2, 8, 0),
+        now=datetime(2026, 12, 2, 8),
     )
 
     assert schedule.events == []
 
 
 def test_scheduler_starts_after_last_class_and_rest_period():
-    from backend.models import RecurringClass, UserSettings
-
-    task = Task(
-        id="after-class-test",
-        title="Контрольная",
-        subject="ИПР",
-        deadline="2026-12-02T23:59:00",
-        estimated_duration=60,
-        difficulty=3,
-        priority=Priority.MEDIUM,
-    )
-
     classes = [
         RecurringClass(
-            id="class-1",
-            title="Пара 1",
+            id=f"class-{index}",
+            title=f"Пара {index}",
             day_of_week=2,
-            start_time="10:45",
-            end_time="12:15",
-        ),
-        RecurringClass(
-            id="class-2",
-            title="Пара 2",
-            day_of_week=2,
-            start_time="13:00",
-            end_time="14:30",
-        ),
-        RecurringClass(
-            id="class-3",
-            title="Пара 3",
-            day_of_week=2,
-            start_time="14:45",
-            end_time="16:15",
-        ),
-        RecurringClass(
-            id="class-4",
-            title="Пара 4",
-            day_of_week=2,
-            start_time="16:30",
-            end_time="18:00",
-        ),
+            start_time=start,
+            end_time=end,
+        )
+        for index, (start, end) in enumerate(
+            [
+                ("10:45", "12:15"),
+                ("13:00", "14:30"),
+                ("14:45", "16:15"),
+                ("16:30", "18:00"),
+            ],
+            start=1,
+        )
     ]
-
     settings = UserSettings(
         daily_study_minutes=360,
         daily_start_time="12:00",
@@ -283,11 +198,30 @@ def test_scheduler_starts_after_last_class_and_rest_period():
     )
 
     schedule = generate_schedule(
-        tasks=[task],
+        tasks=[_task(target=60, deadline="2026-12-03T23:59:00")],
         recurring_classes=classes,
         settings=settings,
-        now=datetime(2026, 12, 2, 8, 0),
+        now=datetime(2026, 12, 2, 8),
     )
 
     assert len(schedule.events) == 1
-    assert schedule.events[0].start == datetime(2026, 12, 2, 20, 0)
+    assert schedule.events[0].start == datetime(2026, 12, 2, 20)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected_start"),
+    [
+        (0, datetime(2026, 12, 1, 8, 0)),
+        (30, datetime(2026, 12, 1, 8, 1)),
+        (59, datetime(2026, 12, 1, 8, 1)),
+    ],
+)
+def test_schedule_never_starts_before_current_minute(seconds, expected_start):
+    schedule = generate_schedule(
+        tasks=[_task()],
+        recurring_classes=[],
+        settings=_settings(start="08:00"),
+        now=datetime(2026, 12, 1, 8, 0, seconds),
+    )
+
+    assert schedule.events[0].start == expected_start

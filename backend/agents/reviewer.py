@@ -90,7 +90,8 @@ def _check_schedule(
         if task is None:
             if event.id in new_event_ids:
                 issues.append(
-                    f"Событие «{event.title}» связано с несуществующим заданием."
+                    f"Событие «{event.title}» связано с "
+                    "несуществующим заданием."
                 )
             continue
 

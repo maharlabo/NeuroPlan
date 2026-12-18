@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.agents.intent import IntentType
 from backend.models import EventType
+from backend.time_parser import extract_task_daily_minutes_from_answer
 
 load_dotenv()
 
@@ -79,35 +80,7 @@ def _make_local_naive(value: datetime | None) -> datetime | None:
 
 
 def _duration_to_minutes(value: str) -> int | None:
-    value = value.casefold().strip().replace(",", ".")
-
-    if value == "полчаса":
-        return 30
-
-    if value in {"полтора", "полторы"}:
-        return 90
-
-    match = re.fullmatch(
-        r"(\d+(?:\.\d+)?)\s*"
-        r"(час(?:а|ов)?|ч|минут(?:а|ы)?|мин)",
-        value,
-    )
-
-    if not match:
-        return None
-
-    amount = float(match.group(1))
-    unit = match.group(2)
-
-    if unit.startswith(("час", "ч")):
-        minutes = round(amount * 60)
-    else:
-        minutes = round(amount)
-
-    if 0 < minutes <= 1440:
-        return minutes
-
-    return None
+    return extract_task_daily_minutes_from_answer(value)
 
 
 def _extract_duration_near_pattern(

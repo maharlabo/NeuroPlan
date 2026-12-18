@@ -20,7 +20,6 @@ from backend.storage import (
     save_tasks,
 )
 
-
 # Задания
 
 
@@ -54,21 +53,51 @@ def update_task(updated_task: Task) -> None:
     )
 
 
+def _save_task_changes(
+    tasks: list[Task],
+    schedule: Schedule,
+    previous_tasks: list[Task],
+    previous_schedule: Schedule,
+    settings: UserSettings | None = None,
+) -> None:
+    save_tasks(tasks)
+    schedule_saved = False
+    try:
+        save_schedule(schedule)
+        schedule_saved = True
+        if settings is not None:
+            save_settings(settings)
+    except Exception:
+        try:
+            if schedule_saved:
+                save_schedule(previous_schedule)
+            save_tasks(previous_tasks)
+        except Exception as rollback_error:
+            raise RuntimeError(
+                "Не удалось восстановить предыдущие данные. "
+                "Проверьте задания, расписание и настройки."
+            ) from rollback_error
+        raise
+
+
 def delete_task(task_id: str) -> None:
     tasks = load_tasks()
 
     for index, task in enumerate(tasks):
         if task.id == task_id:
-            tasks.pop(index)
-            save_tasks(tasks)
-
             schedule = load_schedule()
-            schedule.events = [
-                event
-                for event in schedule.events
-                if event.task_id != task_id
-            ]
-            save_schedule(schedule)
+            updated_tasks = tasks[:index] + tasks[index + 1:]
+            updated_schedule = schedule.model_copy(
+                update={
+                    "events": [
+                        event for event in schedule.events
+                        if event.task_id != task_id
+                    ]
+                }
+            )
+            _save_task_changes(
+                updated_tasks, updated_schedule, tasks, schedule
+            )
 
             return
 
@@ -395,14 +424,12 @@ def apply_operation(operation: dict) -> None:
             schedule.events,
         )
 
-        tasks.append(task)
-        schedule.events.extend(events)
-
-        save_tasks(tasks)
-        save_schedule(schedule)
-
-        if settings is not None:
-            save_settings(settings)
+        updated_schedule = schedule.model_copy(
+            update={"events": [*schedule.events, *events]}
+        )
+        _save_task_changes(
+            [*tasks, task], updated_schedule, tasks, schedule, settings
+        )
 
         return
 
