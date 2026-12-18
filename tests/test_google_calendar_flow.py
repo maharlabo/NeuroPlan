@@ -50,6 +50,9 @@ def test_failed_reload_clears_stale_events_and_can_recover(
     calls = []
 
     class MockClient:
+        def list_calendars(self):
+            return [{"id": "primary"}]
+
         def list_events(self, start, end, calendar_id):
             calls.append((start, end, calendar_id))
             result = next(outcomes)
@@ -96,6 +99,9 @@ def test_hide_reload_and_restore_preserve_local_schedule(
     event = google_event()
 
     class MockClient:
+        def list_calendars(self):
+            return [{"id": "primary"}]
+
         def list_events(self, *_args):
             return [event.copy()]
 

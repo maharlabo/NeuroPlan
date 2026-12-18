@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel, Field
 
-from backend.models import Schedule, Task
+from backend.agents.scheduler import study_minutes_on_day
+from backend.models import EventType, Schedule, Task, UserSettings
 
 
 class ReviewResult(BaseModel):
@@ -23,6 +24,7 @@ def _check_schedule(
     tasks: list[Task],
     proposed_schedule: Schedule,
     existing_schedule: Schedule | None = None,
+    settings: UserSettings | None = None,
 ) -> tuple[list[str], list[str]]:
 
     issues = []
@@ -66,6 +68,42 @@ def _check_schedule(
         task.id: task
         for task in tasks
     }
+
+    if settings is not None:
+        new_study_events = [
+            event for event in proposed_events
+            if event.id in new_event_ids and event.type == EventType.STUDY
+        ]
+        affected = set()
+        for event in new_study_events:
+            day = _to_local_naive(event.start).date()
+            last_day = (
+                _to_local_naive(event.end) - timedelta(microseconds=1)
+            ).date()
+            while day <= last_day:
+                affected.add((day, event.task_id))
+                day += timedelta(days=1)
+
+        all_study_events = existing_events + new_study_events
+        for day in sorted({day for day, _ in affected}):
+            if study_minutes_on_day(day, all_study_events) > (
+                settings.daily_study_minutes
+            ):
+                issues.append(
+                    f"{day:%d.%m.%Y}: превышен общий дневной лимит учёбы."
+                )
+        for day, task_id in sorted(affected, key=lambda item: (item[0],
+                                                               item[1] or "")):
+            task = tasks_by_id.get(task_id)
+            if task is None or task.daily_study_target_minutes is None:
+                continue
+            if study_minutes_on_day(day, all_study_events, task_id) > (
+                task.daily_study_target_minutes
+            ):
+                issues.append(
+                    f"{day:%d.%m.%Y}: превышен дневной лимит "
+                    f"задания «{task.title}»."
+                )
 
     tasks_by_id = {
         task.id: task
@@ -149,12 +187,14 @@ def review_schedule(
     tasks: list[Task],
     proposed_schedule: Schedule,
     existing_schedule: Schedule | None = None,
+    settings: UserSettings | None = None,
 ) -> ReviewResult:
 
     issues, recommendations = _check_schedule(
         tasks=tasks,
         proposed_schedule=proposed_schedule,
         existing_schedule=existing_schedule,
+        settings=settings,
     )
 
     if issues:

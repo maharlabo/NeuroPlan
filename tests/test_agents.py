@@ -111,7 +111,9 @@ def test_assistant_uses_current_string_prompt(monkeypatch):
 
     class FakeLLM:
         def invoke(self, prompt):
-            assert isinstance(prompt, str)
+            assert prompt[0][0] == "system"
+            assert prompt[-1][0] == "human"
+            prompt = prompt[-1][1]
             assert "Чем ты можешь помочь?" in prompt
             assert "Всегда отвечай на русском языке" in prompt
             return FakeResponse()

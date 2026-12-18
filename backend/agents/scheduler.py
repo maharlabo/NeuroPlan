@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta
+from math import ceil
 from uuid import uuid4
 
 from backend.models import (
@@ -156,7 +157,9 @@ def _get_event_intervals(
         start = _to_local_naive(event.start)
         end = _to_local_naive(event.end)
 
-        if start.date() == current_day:
+        day_start = datetime.combine(current_day, time.min)
+        day_end = day_start + timedelta(days=1)
+        if start < day_end and end > day_start:
             intervals.append((start, end))
 
     return intervals
@@ -166,21 +169,24 @@ def _get_duration(start: datetime, end: datetime) -> int:
     return max(0, int((end - start).total_seconds() // 60))
 
 
-def _get_daily_study_duration(
+def study_minutes_on_day(
     current_day,
     events: list[CalendarEvent],
+    task_id: str | None = None,
 ) -> int:
-    return sum(
-        _get_duration(
-            _to_local_naive(event.start),
-            _to_local_naive(event.end),
-        )
-        for event in events
-        if (
-            event.type == EventType.STUDY
-            and _to_local_naive(event.start).date() == current_day
-        )
-    )
+    day_start = datetime.combine(current_day, time.min)
+    day_end = day_start + timedelta(days=1)
+    seconds = 0.0
+    for event in events:
+        if event.type != EventType.STUDY:
+            continue
+        if task_id is not None and event.task_id != task_id:
+            continue
+        start = max(day_start, _to_local_naive(event.start))
+        end = min(day_end, _to_local_naive(event.end))
+        if end > start:
+            seconds += (end - start).total_seconds()
+    return ceil(seconds / 60)
 
 
 def _get_task_daily_study_duration(
@@ -188,18 +194,7 @@ def _get_task_daily_study_duration(
     current_day,
     events: list[CalendarEvent],
 ) -> int:
-    return sum(
-        _get_duration(
-            _to_local_naive(event.start),
-            _to_local_naive(event.end),
-        )
-        for event in events
-        if (
-            event.type == EventType.STUDY
-            and event.task_id == task_id
-            and _to_local_naive(event.start).date() == current_day
-        )
-    )
+    return study_minutes_on_day(current_day, events, task_id)
 
 
 def _prepare_day_slots(
@@ -294,6 +289,7 @@ def _allocate_on_day(
         and daily_remaining > 0
     ):
         slot_start, slot_end = slots[slot_index]
+        slot_start = _ceil_to_minute(slot_start)
         slot_minutes = _get_duration(slot_start, slot_end)
 
         if slot_minutes <= 0:
@@ -371,8 +367,12 @@ def generate_schedule(
     pending_tasks = []
     warnings = []
     has_unplannable_tasks = False
+    task_ids = set()
 
     for task in tasks:
+        if task.id in task_ids:
+            raise ValueError("Повторяется идентификатор задания.")
+        task_ids.add(task.id)
         if task.status == TaskStatus.COMPLETED:
             continue
 
@@ -424,7 +424,7 @@ def generate_schedule(
     daily_budgets = {}
 
     for day in days:
-        free_slots, available_minutes = _prepare_day_slots(
+        free_slots, _ = _prepare_day_slots(
             current_day=day,
             now=current_time,
             recurring_classes=recurring_classes,
@@ -435,16 +435,12 @@ def generate_schedule(
             daily_rest_minutes=settings.daily_rest_minutes,
         )
 
-        already_scheduled = _get_daily_study_duration(day, existing_events)
-        daily_capacity = min(
-            settings.daily_study_minutes,
-            available_minutes,
-        )
+        already_scheduled = study_minutes_on_day(day, existing_events)
 
         slots_by_day[day] = free_slots
         daily_budgets[day] = max(
             0,
-            daily_capacity - already_scheduled,
+            settings.daily_study_minutes - already_scheduled,
         )
 
     slots_by_day["_events"] = []
@@ -482,58 +478,6 @@ def generate_schedule(
             task_day_targets[(task.id, day)] = target
             task_deficits[task.id] += max(0, target - actual)
 
-    # Второй проход: переносим недостающие минуты на другие дни,
-    # равномерно распределяя их по дням, где ещё есть место.
-    for task, _, last_day in pending_tasks:
-        deficit = task_deficits[task.id]
-        if deficit <= 0:
-            continue
-
-        eligible_days = [
-            day for day in days
-            if current_time.date() <= day <= last_day
-        ]
-
-        while deficit > 0:
-            candidate_days = [
-                day for day in eligible_days
-                if daily_budgets.get(day, 0) > 0
-                and slots_by_day.get(day)
-            ]
-
-            if not candidate_days:
-                break
-
-            per_day_target = (
-                deficit + len(candidate_days) - 1
-            ) // len(candidate_days)
-
-            progress = 0
-
-            for day in candidate_days:
-                amount = min(per_day_target, deficit)
-                allocated = _allocate_on_day(
-                    task=task,
-                    current_day=day,
-                    requested_minutes=amount,
-                    slots_by_day=slots_by_day,
-                    daily_budgets=daily_budgets,
-                )
-                deficit -= allocated
-                progress += allocated
-                task_day_actual[(task.id, day)] = (
-                    task_day_actual.get((task.id, day), 0)
-                    + allocated
-                )
-
-                if deficit <= 0:
-                    break
-
-            if progress == 0:
-                break
-
-        task_deficits[task.id] = deficit
-
     proposed_events = slots_by_day["_events"]
     proposed_events.sort(key=lambda event: event.start)
 
@@ -555,8 +499,8 @@ def generate_schedule(
                     f"{day.strftime('%d.%m.%Y')}: для задания "
                     f"«{task.title}» удалось выделить "
                     f"{_format_duration(actual)} вместо желаемых "
-                    f"{_format_duration(target)}; недостающая нагрузка "
-                    "перераспределялась на другие дни."
+                    f"{_format_duration(target)}. Дневные ограничения "
+                    "сохранены."
                 )
 
         if task_deficits[task.id] > 0:

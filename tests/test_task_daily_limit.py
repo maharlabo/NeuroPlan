@@ -64,7 +64,7 @@ def test_three_hours_are_planned_on_every_day_before_event():
     )
 
 
-def test_shortage_on_one_day_is_rebalanced_to_other_days():
+def test_shortage_does_not_exceed_target_on_other_days():
     task = Task(
         id="task-2",
         title="Контрольная",
@@ -90,9 +90,10 @@ def test_shortage_on_one_day_is_rebalanced_to_other_days():
     by_day = minutes_by_day(schedule)
 
     assert by_day[datetime(2026, 12, 2).date()] == 120
-    assert by_day[datetime(2026, 12, 3).date()] == 210
-    assert by_day[datetime(2026, 12, 4).date()] == 210
-    assert schedule.unallocated_minutes == 0
+    assert by_day[datetime(2026, 12, 3).date()] == 180
+    assert by_day[datetime(2026, 12, 4).date()] == 180
+    assert schedule.unallocated_minutes == 60
+    assert not schedule.is_feasible
     assert any("02.12.2026" in warning for warning in schedule.warnings)
 
 

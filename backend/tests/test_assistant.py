@@ -24,7 +24,9 @@ def test_assistant_uses_separate_system_and_chat_messages(monkeypatch):
 
     class FakeLLM:
         def invoke(self, prompt):
-            assert isinstance(prompt, str)
+            assert prompt[0][0] == "system"
+            assert prompt[-1][0] == "human"
+            prompt = prompt[-1][1]
             assert "Всегда отвечай на русском языке" in prompt
             assert "написал хорошо, думаю на пять" in prompt
             assert "Классно!" in prompt

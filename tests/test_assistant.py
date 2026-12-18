@@ -28,7 +28,9 @@ def test_answer_assistant_uses_conversation_rules(monkeypatch):
 
     class FakeLLM:
         def invoke(self, prompt):
-            assert isinstance(prompt, str)
+            assert prompt[0][0] == "system"
+            assert prompt[-1][0] == "human"
+            prompt = prompt[-1][1]
             assert "Всегда отвечай на русском языке" in prompt
             assert "Предыдущая переписка:" in prompt
             assert "Текущие задания пользователя:" in prompt
@@ -89,7 +91,7 @@ def test_meta_prefix_is_removed(monkeypatch, prefix):
 
     class FakeLLM:
         def invoke(self, prompt):
-            assert isinstance(prompt, str)
+            assert prompt[-1][0] == "human"
             return FakeResponse()
 
     monkeypatch.setattr(assistant, "ChatOllama", lambda **_: FakeLLM())

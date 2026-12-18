@@ -473,15 +473,25 @@ def _render_calendar(events, recurring_classes):
 
 
 def _load_google_events(state, period, calendar_id):
+    state.pop("google_calendar_no_calendars", None)
     try:
         if isinstance(period, tuple) and len(period) == 2:
             period_start, period_end = period
         else:
             period_start = period_end = period
-        events = GoogleCalendarClient().list_events(
+        client = GoogleCalendarClient()
+        selected_id = calendar_id.strip() or "primary"
+        calendars = client.list_calendars()
+        if not calendars and selected_id == "primary":
+            state["google_calendar_events"] = []
+            state["google_calendar_error"] = None
+            state["google_calendar_no_calendars"] = True
+            return
+        # A manually supplied calendar ID need not be in the calendar list.
+        events = client.list_events(
             datetime.combine(period_start, time.min),
             datetime.combine(period_end + timedelta(days=1), time.min),
-            calendar_id.strip() or "primary",
+            selected_id,
         )
     except GoogleCalendarError as error:
         message = str(error)
@@ -494,6 +504,12 @@ def _load_google_events(state, period, calendar_id):
 
     state.pop("google_calendar_events", None)
     state["google_calendar_error"] = message
+
+
+def _remember_google_calendar_id():
+    st.session_state.selected_google_calendar_id = st.session_state.get(
+        "google_calendar_id", "primary"
+    )
 
 
 def render():
@@ -532,7 +548,12 @@ def render():
         google_col, date_col = st.columns(2)
         with google_col:
             google_calendar_id = st.text_input(
-                "ID календаря", value="primary", key="google_calendar_id"
+                "ID календаря",
+                value=st.session_state.get(
+                    "selected_google_calendar_id", "primary"
+                ),
+                key="google_calendar_id",
+                on_change=_remember_google_calendar_id,
             )
         with date_col:
             default_period = calendar_week_bounds(
@@ -557,6 +578,8 @@ def render():
             )
         if st.session_state.get("google_calendar_error"):
             st.error(st.session_state.google_calendar_error)
+        elif st.session_state.get("google_calendar_no_calendars"):
+            st.info("Доступные календари Google не найдены.")
         elif "google_calendar_events" in st.session_state:
             # Keep the MCP result intact; hidden IDs filter only the grid.
             google_events, hidden_google_events = partition_google_events(
@@ -564,7 +587,7 @@ def render():
                 load_hidden_google_event_ids(),
             )
             if not st.session_state.google_calendar_events:
-                st.info("За выбранный период событий нет.")
+                st.info("В выбранном промежутке нет событий")
             for event in google_events:
                 st.markdown(
                     f"**{event['title']}** · "

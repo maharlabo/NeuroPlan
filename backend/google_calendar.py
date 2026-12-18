@@ -2,17 +2,24 @@
 
 import asyncio
 import json
+import logging
 import os
 import stat
 import subprocess
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
 
 from backend.models import EventType
 
 SERVER_URL = "https://calendarmcp.googleapis.com/mcp/v1"
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 ALLOWED_TOOLS = frozenset({"list_calendars", "list_events"})
 READONLY_SCOPES = (
     "https://www.googleapis.com/auth/calendar.events.readonly",
@@ -30,6 +37,153 @@ class GoogleCalendarAuthError(GoogleCalendarError):
 
 class GoogleCalendarConnectionError(GoogleCalendarError):
     """Google Calendar MCP server could not be reached."""
+
+
+def _mcp_error_leaves(error: Exception) -> list[Exception]:
+    if isinstance(error, ExceptionGroup):
+        return [
+            leaf
+            for child in error.exceptions
+            for leaf in _mcp_error_leaves(child)
+        ]
+    return [error]
+
+
+def _mcp_connection_error(stage: str, error: Exception):
+    leaves = _mcp_error_leaves(error)
+    kinds = ",".join(sorted({type(item).__name__ for item in leaves}))
+    logger.warning("Google Calendar MCP stage=%s errors=%s", stage, kinds)
+    if any(isinstance(item, (httpx.TimeoutException, TimeoutError))
+           for item in leaves):
+        message = "Google Calendar MCP не ответил вовремя. Повторите попытку."
+    elif any(isinstance(item, (httpx.ConnectError, ConnectionError))
+             for item in leaves):
+        message = (
+            "Не удалось открыть соединение с Google Calendar MCP. "
+            "Проверьте доступность сети и повторите попытку."
+        )
+    elif any(isinstance(item, httpx.HTTPStatusError) for item in leaves):
+        status = next(
+            item.response.status_code
+            for item in leaves if isinstance(item, httpx.HTTPStatusError)
+        )
+        message = f"Google Calendar MCP отклонил запрос (HTTP {status})."
+    else:
+        message = {
+            "transport": (
+                "Не удалось открыть соединение с Google Calendar MCP."
+            ),
+            "client_setup": (
+                "Не удалось подготовить клиент Google Calendar MCP."
+            ),
+            "initialize": "Не удалось запустить сессию Google Calendar MCP.",
+            "list_tools": "Не удалось получить список инструментов MCP.",
+            "call_tool": "Не удалось получить ответ Google Calendar MCP.",
+            "response": "Не удалось обработать ответ Google Calendar MCP.",
+            "close": "Не удалось завершить сессию Google Calendar MCP.",
+        }.get(stage, "Не удалось подключиться к Google Calendar MCP.")
+    return GoogleCalendarConnectionError(message)
+
+
+
+async def _call_mcp_session(
+    server_url, provider, method, arguments, transport, session_type
+):
+    stage = "transport"
+
+    try:
+        print(
+            f"\n[MCP] Сервер: {server_url}",
+            flush=True,
+        )
+
+        async with transport(server_url, auth=provider) as (read, write, _):
+            logger.info(
+                "Google Calendar MCP stage=transport status=ok"
+            )
+            print("[MCP] Transport: OK", flush=True)
+
+            async with session_type(read, write) as session:
+                stage = "initialize"
+                await session.initialize()
+
+                logger.info(
+                    "Google Calendar MCP stage=initialize status=ok"
+                )
+                print("[MCP] Initialize: OK", flush=True)
+
+                stage = "list_tools"
+                tools = await session.list_tools()
+
+                available_tools = {
+                    item.name for item in tools.tools
+                }
+
+                logger.info(
+                    "Google Calendar MCP stage=list_tools status=ok"
+                )
+                print("[MCP] Получен список инструментов", flush=True)
+
+                if method not in ALLOWED_TOOLS or method not in available_tools:
+                    raise GoogleCalendarError(
+                        "Запрошенный инструмент недоступен или запрещён."
+                    )
+
+                stage = "call_tool"
+
+                print(
+                    f"[MCP] Вызов инструмента: {method}",
+                    flush=True,
+                )
+
+                result = await session.call_tool(
+                    method,
+                    arguments=arguments,
+                )
+
+                is_error = getattr(result, "isError", False)
+
+                print(
+                    f"[MCP] Инструмент завершён. isError={is_error}",
+                    flush=True,
+                )
+
+                if is_error:
+                    raise GoogleCalendarError(
+                        "MCP-инструмент вернул ошибку."
+                    )
+
+                stage = "response"
+
+                normalized = _event_page(
+                    result,
+                    collection=(
+                        "events" if method == "list_events" else "calendars"
+                    ),
+                )
+
+                logger.info(
+                    "Google Calendar MCP stage=response status=ok "
+                    "method=%s items=%d",
+                    method,
+                    len(normalized.events),
+                )
+
+                print(
+                    f"[MCP] Результат {method}: "
+                    f"получено объектов — {len(normalized.events)}",
+                    flush=True,
+                )
+
+                stage = "close"
+
+                return normalized
+
+    except GoogleCalendarError:
+        raise
+
+    except Exception as error:
+        raise _mcp_connection_error(stage, error) from None
 
 
 class FileTokenStorage:
@@ -151,8 +305,12 @@ def _load_client_metadata(path: Path) -> dict[str, Any]:
     }
 
 
-def _normalize_events(result: Any) -> list[dict[str, Any]]:
-    if hasattr(result, "isError") and result.isError:
+def _normalize_events(
+    result: Any, *, collection: str | None = None
+) -> list[dict[str, Any]]:
+    if getattr(result, "isError", False) or (
+        isinstance(result, dict) and result.get("isError")
+    ):
         raise GoogleCalendarError("Google Calendar MCP вернул ошибку.")
     structured = getattr(result, "structuredContent", None)
     if structured is not None:
@@ -164,9 +322,12 @@ def _normalize_events(result: Any) -> list[dict[str, Any]]:
                 item.text for item in content if getattr(item, "text", None)
             ]
             if chunks:
-                return _events_from_text("\n".join(chunks))
+                return _events_from_text(
+                    "\n".join(chunks), collection=collection
+                )
             if not content:
-                return []
+                if collection is None:
+                    return []
 
     if isinstance(result, dict):
         if result.get("structuredContent") is not None:
@@ -174,14 +335,25 @@ def _normalize_events(result: Any) -> list[dict[str, Any]]:
         elif "result" in result:
             result = result["result"]
         if isinstance(result, dict):
-            result = next(
-                (
-                    result[key]
-                    for key in ("events", "calendars", "items")
-                    if key in result
-                ),
-                None,
+            keys = (
+                (collection,)
+                if collection
+                else ("events", "calendars", "items")
             )
+            values = next((result[key] for key in keys if key in result), None)
+            if values is None and collection and not any(
+                key in result for key in keys
+            ):
+                # Empty protobuf collections may be omitted from the response.
+                metadata = {"nextPageToken"}
+                if collection == "events":
+                    metadata.update({
+                        "summary", "description", "updated", "timeZone",
+                        "accessRole", "defaultReminders",
+                    })
+                if set(result) <= metadata:
+                    values = []
+            result = values
     if not isinstance(result, list) or not all(
         isinstance(event, dict) for event in result
     ):
@@ -191,39 +363,86 @@ def _normalize_events(result: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _events_from_text(text: str) -> list[dict[str, Any]]:
+def _events_from_text(
+    text: str, *, collection: str | None = None
+) -> list[dict[str, Any]]:
     try:
         payload = json.loads(text)
     except ValueError as error:
         raise GoogleCalendarError(
             "Не удалось разобрать ответ Google Calendar MCP."
         ) from error
-    return _normalize_events(payload)
+    return _normalize_events(payload, collection=collection)
 
 
-def _event_datetime(value: Any) -> datetime | None:
+@dataclass
+class EventPage:
+    events: list[dict[str, Any]]
+    next_page_token: str | None = None
+    time_zone: str | None = None
+
+
+def _event_page(result: Any, *, collection: str = "events") -> EventPage:
+    if isinstance(result, EventPage):
+        return result
+    events = _normalize_events(result, collection=collection)
+    payload = getattr(result, "structuredContent", None)
+    if payload is None:
+        content = getattr(result, "content", None)
+        if content:
+            chunks = [
+                item.text for item in content if getattr(item, "text", None)
+            ]
+            if chunks:
+                payload = json.loads("\n".join(chunks))
+    if payload is None:
+        payload = result
+    if (
+        isinstance(payload, dict)
+        and payload.get("structuredContent") is not None
+    ):
+        payload = payload["structuredContent"]
+    if isinstance(payload, dict) and "result" in payload:
+        payload = payload["result"]
+    if not isinstance(payload, dict):
+        return EventPage(events)
+    return EventPage(
+        events, payload.get("nextPageToken"), payload.get("timeZone")
+    )
+
+
+def _event_datetime(
+    value: Any, calendar_timezone: str | None = None
+) -> datetime | None:
+    zone = calendar_timezone
     if isinstance(value, dict):
+        zone = value.get("timeZone") or zone
         value = value.get("dateTime") or value.get("date")
     if not isinstance(value, str):
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if len(value) == 10:
-            return parsed
+        if parsed.tzinfo is None and zone:
+            parsed = parsed.replace(tzinfo=ZoneInfo(zone))
         return (
             parsed.astimezone().replace(tzinfo=None)
             if parsed.tzinfo
             else parsed
         )
-    except ValueError:
+    except (ValueError, ZoneInfoNotFoundError):
         return None
 
 
 def _to_external_event(
-    event: dict[str, Any], calendar_id: str
+    event: dict[str, Any], calendar_id: str,
+    calendar_timezone: str | None = None,
 ) -> dict[str, Any] | None:
-    start = _event_datetime(event.get("startTime") or event.get("start"))
-    end = _event_datetime(event.get("endTime") or event.get("end"))
+    start = _event_datetime(
+        event.get("startTime") or event.get("start"), calendar_timezone
+    )
+    end = _event_datetime(
+        event.get("endTime") or event.get("end"), calendar_timezone
+    )
     title = event.get("summary") or event.get("title") or "(Без названия)"
     event_id = event.get("id")
     if not start or not end or end <= start or not event_id:
@@ -348,22 +567,10 @@ class GoogleCalendarClient:
         storage = FileTokenStorage(self.token_path)
         await storage.set_client_info(client_info)
         try:
-            async with streamablehttp_client(
-                self.server_url, auth=provider
-            ) as (read_stream, write_stream, _):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    tools = await session.list_tools()
-                    if method not in ALLOWED_TOOLS or method not in {
-                        item.name for item in tools.tools
-                    }:
-                        raise GoogleCalendarError(
-                            "Запрошенный инструмент недоступен или запрещён."
-                        )
-                    result = await session.call_tool(
-                        method, arguments=arguments
-                    )
-                    return _normalize_events(result)
+            return await _call_mcp_session(
+                self.server_url, provider, method, arguments,
+                streamablehttp_client, ClientSession,
+            )
         finally:
             callback_server.shutdown()
             callback_server.server_close()
@@ -391,29 +598,60 @@ class GoogleCalendarClient:
                 raise GoogleCalendarAuthError(
                     "Google отклонил авторизацию. Переподключите календарь."
                 ) from error
-            raise GoogleCalendarConnectionError(
-                "Не удалось подключиться к Google Calendar MCP."
-            ) from error
+            raise _mcp_connection_error("client_setup", error) from None
 
     def list_calendars(self) -> list[dict[str, Any]]:
-        return self._run("list_calendars", {})
+        return [
+            calendar
+            for page in self._pages("list_calendars", {}, "calendars")
+            for calendar in page.events
+        ]
+
+    def _pages(self, method: str, arguments: dict, collection: str):
+        arguments = arguments.copy()
+        seen_tokens = set()
+        while True:
+            page = _event_page(
+                self._run(method, arguments.copy()), collection=collection
+            )
+            yield page
+            token = page.next_page_token
+            if not token:
+                break
+            if not isinstance(token, str) or token in seen_tokens:
+                raise GoogleCalendarError(
+                    "Некорректная страница Google Calendar."
+                )
+            seen_tokens.add(token)
+            arguments["pageToken"] = token
 
     def list_events(
-        self, start: datetime, end: datetime, calendar_id: str = "primary"
+        self, start: datetime, end: datetime, calendar_id: str = "primary",
+        *, strict: bool = False,
     ) -> list[dict[str, Any]]:
         if end <= start:
             raise ValueError("Конец периода должен быть позже начала.")
-        raw_events = self._run(
-            "list_events",
-            {
-                "calendarId": calendar_id,
-                "startTime": start.isoformat(),
-                "endTime": end.isoformat(),
-            },
-        )
+        arguments = {
+            "calendarId": calendar_id,
+            "startTime": start.isoformat(),
+            "endTime": end.isoformat(),
+        }
         events = []
-        for item in raw_events:
-            event = _to_external_event(item, calendar_id)
-            if event:
-                events.append(event)
+        for page in self._pages("list_events", arguments, "events"):
+            for item in page.events:
+                if item.get("status") == "cancelled":
+                    continue
+                if strict and item.get("recurrence") and not item.get(
+                    "recurringEventId"
+                ):
+                    raise GoogleCalendarError(
+                        "Не удалось определить все повторения Google-события."
+                    )
+                event = _to_external_event(item, calendar_id, page.time_zone)
+                if event:
+                    events.append(event)
+                elif strict:
+                    raise GoogleCalendarError(
+                        "Не удалось определить время Google-события."
+                    )
         return events

@@ -1,9 +1,11 @@
 
 from datetime import datetime
 
+from backend.agents.reviewer import review_schedule
 from backend.graph import run_assistant
 from backend.models import (
     CalendarEvent,
+    EventType,
     RecurringClass,
     Schedule,
     Task,
@@ -418,11 +420,27 @@ def apply_operation(operation: dict) -> None:
                 raise ValueError(
                     "Proposed event references an unknown task"
                 )
+            if event.task_id != task.id or event.type != EventType.STUDY:
+                raise ValueError(
+                    "План содержит блок другого задания. "
+                    "Сформируйте план заново."
+                )
 
         _check_event_conflicts(
             events,
             schedule.events,
         )
+
+        if events:
+            current_settings = settings or load_settings() or UserSettings()
+            review = review_schedule(
+                tasks=[*tasks, task],
+                proposed_schedule=Schedule(events=events),
+                existing_schedule=schedule,
+                settings=current_settings,
+            )
+            if not review.is_valid:
+                raise ValueError(" ".join(review.issues))
 
         updated_schedule = schedule.model_copy(
             update={"events": [*schedule.events, *events]}

@@ -971,31 +971,25 @@ def prepare_operation_node(state: AssistantState) -> dict:
         # Получаем сохранённые настройки и дополняем их новыми значениями.
         settings_data = {
             "daily_study_minutes": (
-                data.get("daily_study_minutes")
-                if data.get("daily_study_minutes") is not None
+                settings.daily_study_minutes
+                if settings is not None
                 else (
-                    settings.daily_study_minutes
-                    if settings is not None
-                    else 360
+                    data.get("daily_study_minutes") or 360
                 )
             ),
             "daily_start_time": (
-                data.get("daily_start_time")
-                if data.get("daily_start_time") is not None
-                else (
-                    settings.daily_start_time
-                    if settings is not None
-                    else None
-                )
+                (settings.daily_start_time if settings else None)
+                or data.get("daily_start_time")
             ),
             "daily_end_time": (
-                data.get("daily_end_time")
-                if data.get("daily_end_time") is not None
-                else (
-                    settings.daily_end_time
-                    if settings is not None
-                    else None
-                )
+                (settings.daily_end_time if settings else None)
+                or data.get("daily_end_time")
+            ),
+            "daily_commute_minutes": (
+                settings.daily_commute_minutes if settings else 60
+            ),
+            "daily_rest_minutes": (
+                settings.daily_rest_minutes if settings else 90
             ),
         }
 
@@ -1101,7 +1095,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
         task = analyze_task(task)
 
         proposed_schedule = generate_schedule(
-            tasks=tasks + [task],
+            tasks=[task],
             recurring_classes=recurring_classes,
             settings=settings,
             existing_schedule=existing_schedule,
@@ -1116,6 +1110,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
             tasks=tasks + [task],
             proposed_schedule=proposed_schedule,
             existing_schedule=existing_schedule,
+            settings=settings,
         )
 
         if not review.is_valid:
@@ -1148,10 +1143,6 @@ def prepare_operation_node(state: AssistantState) -> dict:
                 "\n\n".join(response_parts),
             )
 
-        # Планировщик распределяет всю незавершённую нагрузку.
-        # Сохраняем все новые блоки, а не только блоки добавляемой
-        # задачи: иначе старые задачи занимали бы время при расчёте,
-        # но их блоки не появлялись бы в календаре.
         proposed_events = proposed_schedule.events
 
         operation = {
@@ -1226,7 +1217,7 @@ def prepare_operation_node(state: AssistantState) -> dict:
             f"Ежедневное окно занятий: "
             f"с {settings.daily_start_time} до {settings.daily_end_time}\n"
             f"Предварительный приоритет: {task.priority.value}\n\n"
-            f"**Предложенные учебные блоки по всем незавершённым заданиям:**\n"
+            f"**Предложенные учебные блоки нового задания:**\n"
             f"{plan_text}\n\n"
             f"**Результат планирования:**\n"
             f"{schedule_status}\n\n"

@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from langchain_ollama import ChatOllama
 
 from backend.models import Schedule, Task
+from backend.skill_loader import load_neuroplan_skill
 
 load_dotenv()
 
@@ -58,8 +59,12 @@ def answer_assistant(
         temperature=0.3,
     )
 
-    response = llm.invoke(
-        f"""
+    try:
+        skill = load_neuroplan_skill()
+    except (OSError, ValueError):
+        skill = ""
+
+    prompt = f"""
         Ты — NeuroPlan, дружелюбный интеллектуальный помощник.
 
         Общайся с пользователем естественно и помогай ему
@@ -108,7 +113,11 @@ def answer_assistant(
 
         Ответ должен быть полностью на русском языке.
         """
-    )
+    messages = []
+    if skill:
+        messages.append(("system", skill))
+    messages.append(("human", prompt))
+    response = llm.invoke(messages)
 
     answer = str(response.content).strip()
 
